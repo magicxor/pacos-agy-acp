@@ -128,8 +128,9 @@ public sealed class AcpConnection : IAsyncDisposable
     /// <summary>
     /// Sends a single user prompt and returns the agent's full text response. A turn still
     /// running at <see cref="AgyTurnTimeouts.Turn"/> is cancelled and reported as timed out,
-    /// with whatever text it produced; a turn agy does not end within
-    /// <see cref="AgyTurnTimeouts.CancelGrace"/> after that raises <see cref="TimeoutException"/>.
+    /// with whatever text it produced; a turn that is not over within
+    /// <see cref="AgyTurnTimeouts.CancelGrace"/> after that raises <see cref="TimeoutException"/>,
+    /// whatever agy is stuck on, so the call never outlasts <see cref="AgyTurnTimeouts.Watchdog"/>.
     /// </summary>
     public async Task<AcpPromptResult> PromptAsync(
         string sessionId,
@@ -153,23 +154,24 @@ public sealed class AcpConnection : IAsyncDisposable
                 sessionId,
                 prompt = new[] { new { type = "text", text = promptText } },
             };
-            await SendAsync(new JsonRpcMessage { Id = id, Method = "session/prompt", Params = parameters }, cancellationToken);
+            var prompt = new JsonRpcMessage { Id = id, Method = "session/prompt", Params = parameters };
 
             JsonElement result;
             var cancelled = false;
             try
             {
-                result = await completion.Task.WaitAsync(timeouts.Turn, _timeProvider, cancellationToken);
+                result = await SendAndAwaitAsync(
+                    prompt,
+                    completion.Task,
+                    timeouts.Turn,
+                    $"agy turn exceeded its {timeouts.Turn.TotalSeconds:0}s budget",
+                    cancellationToken);
             }
             catch (TimeoutException e)
             {
                 cancelled = true;
-                _logger.LogWarning(
-                    e,
-                    "agy turn exceeded its {Budget}s budget; cancelling it",
-                    timeouts.Turn.TotalSeconds);
-                await SendAsync(new JsonRpcMessage { Method = "session/cancel", Params = new { sessionId } }, cancellationToken);
-                result = await AwaitCancelledTurnAsync(completion.Task, timeouts.CancelGrace, cancellationToken);
+                _logger.LogWarning(e, "Cancelling the agy turn");
+                result = await CancelTurnAsync(sessionId, completion.Task, timeouts.CancelGrace, cancellationToken);
             }
 
             return BuildPromptResult(result, cancelled, CaptureMessages(turn));
@@ -182,27 +184,57 @@ public sealed class AcpConnection : IAsyncDisposable
     }
 
     /// <summary>
-    /// Waits for agy to end a turn it was asked to cancel. Any answer ends the wait, an error
-    /// included: the turn is over either way and must not be mistaken for a transient failure
-    /// the caller would retry.
+    /// Asks agy to cancel the turn and waits for it to end. Any outcome short of the grace
+    /// period running out ends the wait, a failure included — agy answering with an error, or
+    /// the cancel not getting through at all: the turn is over either way and must not be
+    /// mistaken for a transient failure the caller would retry.
     /// </summary>
-    private async Task<JsonElement> AwaitCancelledTurnAsync(
+    private async Task<JsonElement> CancelTurnAsync(
+        string sessionId,
         Task<JsonElement> completion,
         TimeSpan grace,
         CancellationToken cancellationToken)
     {
         try
         {
-            return await completion.WaitAsync(grace, _timeProvider, cancellationToken);
-        }
-        catch (TimeoutException)
-        {
-            throw new TimeoutException($"agy did not end the turn within {grace.TotalSeconds:0}s of session/cancel");
+            return await SendAndAwaitAsync(
+                new JsonRpcMessage { Method = "session/cancel", Params = new { sessionId } },
+                completion,
+                grace,
+                $"agy did not end the turn within {grace.TotalSeconds:0}s of session/cancel",
+                cancellationToken);
         }
         catch (AcpException e)
         {
             _logger.LogWarning(e, "agy failed the turn it was asked to cancel");
             return default;
+        }
+    }
+
+    /// <summary>
+    /// Sends a message and waits for <paramref name="completion"/>, both within
+    /// <paramref name="timeout"/>. The send is under the deadline too: it blocks once agy
+    /// stops reading its input, and an agy that hangs is what the deadlines are for.
+    /// </summary>
+    /// <exception cref="TimeoutException">The deadline passed first.</exception>
+    private async Task<JsonElement> SendAndAwaitAsync(
+        JsonRpcMessage message,
+        Task<JsonElement> completion,
+        TimeSpan timeout,
+        string timeoutMessage,
+        CancellationToken cancellationToken)
+    {
+        using var deadline = new CancellationTokenSource(timeout, _timeProvider);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+
+        try
+        {
+            await SendAsync(message, linked.Token);
+            return await completion.WaitAsync(linked.Token);
+        }
+        catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException(timeoutMessage, e);
         }
     }
 
@@ -242,16 +274,12 @@ public sealed class AcpConnection : IAsyncDisposable
 
         try
         {
-            await SendAsync(new JsonRpcMessage { Id = id, Method = method, Params = parameters }, cancellationToken);
-
-            try
-            {
-                return await completion.Task.WaitAsync(HandshakeTimeout, _timeProvider, cancellationToken);
-            }
-            catch (TimeoutException)
-            {
-                throw new TimeoutException($"agy '{method}' request timed out after {HandshakeTimeout.TotalSeconds:0}s");
-            }
+            return await SendAndAwaitAsync(
+                new JsonRpcMessage { Id = id, Method = method, Params = parameters },
+                completion.Task,
+                HandshakeTimeout,
+                $"agy '{method}' request timed out after {HandshakeTimeout.TotalSeconds:0}s",
+                cancellationToken);
         }
         finally
         {

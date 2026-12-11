@@ -25,6 +25,12 @@ internal sealed class ScriptedAcpTransport : IAcpTransport
 
     public bool IsAlive => _alive;
 
+    /// <summary>
+    /// Selects the messages whose send never completes on its own, as when agy has stopped
+    /// reading its input and the pipe to it is full. Such a send ends only by cancellation.
+    /// </summary>
+    public Func<JsonElement, bool>? BlocksSend { get; init; }
+
     public IReadOnlyList<JsonElement> Sent
     {
         get
@@ -53,6 +59,11 @@ internal sealed class ScriptedAcpTransport : IAcpTransport
         lock (_gate)
         {
             _sent.Add(message);
+        }
+
+        if (BlocksSend?.Invoke(message) == true)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
         }
 
         foreach (var reply in _script(message))

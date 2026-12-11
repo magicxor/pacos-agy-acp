@@ -359,6 +359,90 @@ internal sealed class AcpConnectionTests
         });
     }
 
+    /// <summary>
+    /// The same goes for a cancel that could not even be sent: the budget is spent, and an
+    /// <see cref="AcpException"/> here would have the retry policy run the turn again.
+    /// </summary>
+    [Test]
+    public async Task PromptAsync_TreatsAFailedCancelSendAsATimedOutTurn()
+    {
+        await using var transport = new ScriptedAcpTransport(static request => AcpWire.MethodOf(request) switch
+        {
+            Prompt => [AcpWire.MessageChunk("Первая половина")],
+            Cancel => throw new IOException("The pipe is being closed."),
+            _ => [],
+        });
+        var time = new FakeTimeProvider();
+        await using var connection = Connect(transport, time);
+
+        var turn = connection.PromptAsync(AcpWire.SessionId, "hi", Timeouts, CancellationToken.None);
+        await AdvanceUntilCompletedAsync(turn, time);
+        var result = await turn;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Text, Is.EqualTo("Первая половина"));
+            Assert.That(result.TimedOut, Is.True);
+        });
+    }
+
+    /// <summary>
+    /// An agy that has stopped reading its input blocks the writes to it. The cancel is one
+    /// of them, so the grace period has to cover sending it, not only waiting for its effect.
+    /// </summary>
+    [Test]
+    public async Task PromptAsync_ThrowsTimeout_WhenTheCancelCannotBeSentWithinTheGracePeriod()
+    {
+        await using var transport = new ScriptedAcpTransport(static _ => [])
+        {
+            BlocksSend = static message => AcpWire.MethodOf(message) == Cancel,
+        };
+        var time = new FakeTimeProvider();
+        await using var connection = Connect(transport, time);
+
+        var turn = connection.PromptAsync(AcpWire.SessionId, "hi", Timeouts, CancellationToken.None);
+        time.Advance(Timeouts.Turn);
+        await WaitUntilAsync(() => transport.SentMethods.Contains(Cancel));
+        time.Advance(Timeouts.CancelGrace - TimeSpan.FromSeconds(1));
+        await SettleAsync();
+        var endedWithinTheGracePeriod = turn.IsCompleted;
+        time.Advance(TimeSpan.FromSeconds(1));
+        await WaitUntilAsync(() => turn.IsCompleted);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(endedWithinTheGracePeriod, Is.False);
+            Assert.ThrowsAsync<TimeoutException>(() => turn);
+        });
+    }
+
+    [Test]
+    public async Task PromptAsync_ThrowsTimeout_WhenThePromptItselfCannotBeSent()
+    {
+        await using var transport = new ScriptedAcpTransport(static _ => [])
+        {
+            BlocksSend = static _ => true,
+        };
+        var time = new FakeTimeProvider();
+        await using var connection = Connect(transport, time);
+
+        var turn = connection.PromptAsync(AcpWire.SessionId, "hi", Timeouts, CancellationToken.None);
+        time.Advance(Timeouts.Turn - TimeSpan.FromSeconds(1));
+        await SettleAsync();
+        var methodsBeforeTheDeadline = transport.SentMethods;
+        time.Advance(TimeSpan.FromSeconds(1));
+        await WaitUntilAsync(() => transport.SentMethods.Contains(Cancel));
+        time.Advance(Timeouts.CancelGrace);
+        await WaitUntilAsync(() => turn.IsCompleted);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(methodsBeforeTheDeadline, Is.EqualTo(new[] { Prompt }));
+            Assert.ThrowsAsync<TimeoutException>(() => turn);
+            Assert.That(transport.SentMethods, Is.EqualTo(new[] { Prompt, Cancel }));
+        });
+    }
+
     [Test]
     public async Task PromptAsync_ThrowsTimeout_WhenAgyDoesNotEndTheCancelledTurn()
     {
@@ -414,5 +498,30 @@ internal sealed class AcpConnectionTests
         }
 
         Assert.That(turn.IsCompleted, Is.True, "the turn did not end");
+    }
+
+    /// <summary>
+    /// Yields until the connection, which reacts to a timer on other threads, has got to the
+    /// expected state. Without touching the clock, so the deadlines stay exact.
+    /// </summary>
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        for (var spin = 0; spin < 1_000_000 && !condition(); spin++)
+        {
+            await Task.Yield();
+        }
+
+        Assert.That(condition(), Is.True, "the expected state was not reached");
+    }
+
+    /// <summary>
+    /// Gives whatever a timer may have started a chance to run, for checking that nothing did.
+    /// </summary>
+    private static async Task SettleAsync()
+    {
+        for (var spin = 0; spin < 200; spin++)
+        {
+            await Task.Yield();
+        }
     }
 }
