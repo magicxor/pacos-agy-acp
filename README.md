@@ -3,7 +3,7 @@
 [![master branch - test, build, push, deploy](https://github.com/magicxor/pacos-agy-acp/actions/workflows/on_master_push.yml/badge.svg)](https://github.com/magicxor/pacos-agy-acp/actions/workflows/on_master_push.yml)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/magicxor/pacos-agy-acp)
 
-Pacos is a .NET-based Telegram bot designed to interact in group chats. It drives the agy (Google Antigravity) CLI agent through the `agy-acp` ACP adapter to produce chat responses, run tools, and deliver generated files.
+Pacos is a .NET-based Telegram bot designed to interact in group chats. It drives the agy (Google Antigravity) CLI agent over ACP (Agent Client Protocol), using the CLI's built-in `agy acp` server, to produce chat responses, run tools, and deliver generated files.
 
 *The alpaca was scientifically described by Carl Linnaeus in his System of Nature (1758) under the Latin name Camelus pacos.*
 
@@ -19,14 +19,14 @@ Pacos is a .NET-based Telegram bot designed to interact in group chats. It drive
 - **Chat Management**:
     - **Reset History**: Users can clear the agent's session for a specific chat with the `!resetx` command.
 - **Language Identification**: Detects the language of incoming messages to tailor responses (using `NTextCat` with `Core14.profile.xml`).
-- **Sandboxed Execution**: An enforced agy permission policy (written at startup) denies all shell commands and restricts the agent's file access to its per-chat workspace and the brain staging dir; file delivery is handled by the filemcp MCP server, not the shell. The real isolation boundary is the container (non-root user, restricted volume).
+- **Sandboxed Execution**: An enforced agy permission policy (written at startup) denies all shell commands and restricts the agent's file access to its per-chat workspace and the brain staging dir; whatever the policy does not explicitly allow agy asks the bot about, and the bot refuses. File delivery is handled by the filemcp MCP server, not the shell. The real isolation boundary is the container (non-root user, restricted volume).
 - **Asynchronous Processing**: Handles incoming Telegram updates and agent interactions asynchronously using a background task queue to ensure responsiveness.
 
 ## Core Technologies
 
 - **Framework**: .NET (Worker Service)
 - **Telegram API**: [Telegram.Bot](https://github.com/TelegramBots/telegram.bot) library
-- **AI Agent**: agy ([Google Antigravity CLI](https://antigravity.google/docs/cli-using)), driven via the `agy-acp` [ACP adapter](https://github.com/openabdev/openab)
+- **AI Agent**: agy ([Google Antigravity CLI](https://antigravity.google/docs/cli-using)), driven via its native [ACP server](https://antigravity.google/docs/cli/acp) (`agy acp`), one long-lived process per chat
 - **Logging**: NLog (configured via `nlog.config`)
 - **Configuration**: Standard .NET configuration (e.g., `appsettings.json`, environment variables)
 - **Language Detection**: `NTextCat`
@@ -39,24 +39,23 @@ The bot reads its settings from environment variables or an `appsettings.json` f
 
 - `TelegramBotApiKey`: Your Telegram Bot API token.
 - `AllowedChatIds`: An array of Telegram chat IDs where the bot is permitted to operate.
-- `ChatModel`: The model name written into the agy permission policy (e.g. `Gemini 3.5 Flash (High)`).
+- `ChatModel`: The model every chat session runs on: a label or an id from `agy models` (e.g. `Gemini 4 Hydrogen (High)` or `gemini-4-hydrogen-high`; both include the thinking level). It is selected for each new session over ACP; a name agy does not offer fails the session with an error that lists the available models.
 
 **Optional:**
 
-- `FallbackChatModel`: Model retried once when the primary model fails with a quota error (HTTP 429 / RESOURCE_EXHAUSTED). Pick one billed against a different quota pool than `ChatModel` (e.g. `Claude Sonnet 4.6 (Thinking)` when the primary is a Gemini model); the value must exactly match a label from `agy models`. Empty disables the fallback.
+- `FallbackChatModel`: Model retried once when the primary model fails with a quota error (HTTP 429 / RESOURCE_EXHAUSTED). Pick one billed against a different quota pool than `ChatModel` (e.g. `Claude Sonnet 5.5 (Medium)` when the primary is a Gemini model); like `ChatModel`, a label or an id from `agy models`. Empty disables the fallback.
 - `WebhookUrl`: Public HTTPS URL for receiving updates via a Telegram webhook (e.g. `https://pacos.example.com/telegram/webhook`). The bot registers it on startup with a per-run secret token and serves the URL's path on its HTTP port (`8080` in the Docker image), so a reverse proxy must forward that path unchanged. Empty (default) deletes any registered webhook and uses long polling.
-- `AgyAcpCommand`: Executable used to spawn the agy-acp adapter (default: `agy-acp`).
-- `AgyAcpArgs`: Extra command-line arguments passed to the agy-acp process.
+- `AgyAcpCommand`: The agy executable; each chat gets its own `agy acp` process (default: `agy`).
+- `AgyAcpArgs`: Extra flags appended to `agy acp` (e.g. `--log-file`).
 - `WorkingDirectoryRoot`: Root directory under which per-chat working directories are created (default: a folder under the system temp directory).
-- `AgyExtraArgs`: Extra arguments forwarded to every underlying `agy` invocation (via `AGY_EXTRA_ARGS`). Must not contain `--print-timeout` (startup validation rejects it); use `PromptTimeoutSeconds`.
-- `GeminiApiKey`: Optional Gemini API key passed to the agy subprocess for non-interactive auth. When empty, agy relies on its own persisted OAuth credentials (e.g. `~/.gemini`).
-- `PromptTimeoutSeconds`: Per-turn budget (default: `300`). agy-acp ends a turn that runs this long and reports it as timed out (anything produced so far is still delivered; a turn with nothing usable fails once, without retries). agy's `--print-timeout` (+5%) and the Pacos `session/prompt` watchdog (+15%, and always at least 10s beyond the budget for the adapter's cleanup) are derived from it, so they can never fire first.
-- `SessionIdleTimeoutMinutes`: When a chat has been idle (no prompt to the agent) for longer than this, the next prompt starts a fresh session instead of resuming — and paying the tokens for — the stale conversation (default: `180`; `0` disables).
+- `GeminiApiKey`: Optional Gemini API key for non-interactive auth. It is passed to the agy subprocess as `GEMINI_API_KEY`, and `modelProvider` is set to `gemini` in the generated `settings.json` (the variable has no effect on its own), so model requests go straight to the Gemini API and the models on offer are those of the key. When empty, agy relies on its own persisted OAuth credentials (e.g. `~/.gemini`).
+- `PromptTimeoutSeconds`: Per-turn budget (default: `300`). Pacos cancels a turn that runs this long (`session/cancel`) and reports it as timed out (anything produced so far is still delivered; a turn with nothing usable fails once, without retries). The watchdog that kills an agy process which does not end the cancelled turn is derived from it (+15%, and always at least 10s beyond the budget).
+- `SessionIdleTimeoutMinutes`: When a chat has been idle (no prompt to the agent) for longer than this, its session — the agy process and the MCP servers it started — is disposed, and the next prompt starts a fresh one instead of resuming — and paying the tokens for — the stale conversation (default: `180`; `0` disables).
 - `AgyCommandRuleMode`: Which set of agy command-permission rules to write (`denyall` (default) or `off`).
 
 ## Setup and Running
 
-1.  Ensure you have the .NET SDK and the `agy` / `agy-acp` executables available on `PATH`.
+1.  Ensure you have the .NET SDK and the `agy` executable (1.5.28 or newer; `agy acp --help` must work) available on `PATH`, and that agy is signed in (`agy login --status`).
 2.  Configure the required settings (see **Configuration** section).
 3.  Create `Core14.profile.xml` (for NTextCat language identification) in the application's root directory.
 4.  Run the application:
@@ -66,7 +65,7 @@ The bot reads its settings from environment variables or an `appsettings.json` f
 
 When running in Docker, the agy state directory (`/home/agent/.gemini`) should be backed by a named volume so the agent's OAuth credentials and state persist across deployments (see the deploy workflow). The `movieadvisor-api` sidecar keeps its SQLite database on the `movieadvisor-state` volume for the same reason: without it every chat's movie history resets on redeploy and the whole cinema line-up looks new again.
 
-The Docker image ships a patched `agy`: `Pacos/scripts/patch_agy_recovery_notice.py` (run in the `agy-patcher` stage of `Pacos/Dockerfile`) locates `cortex.(*CascadeManager).sendRecoveryMessage` in the Go binary by signature and turns it into a `ret`, so agy stops appending the "[Notice] All your subagents and background tasks have been stopped due to server restart" step to the context on every resumed turn. The build fails if the signature is not found; after bumping `AGY_VERSION` re-check the patcher (a failing image build is the signal).
+The Docker image pins agy through `AGY_VERSION` in `Pacos/Dockerfile`. agy reports a failed turn (quota exhausted, model unreachable) not as a protocol error but as an ordinary agent message, one line of the form `⚠ <error>`, which the bot recognizes to retry or switch to the fallback model; re-check that format when bumping the version (`AgyErrorNotice` and its tests pin a captured sample). The opt-in live tests exercise the installed agy end to end: `dotnet test --filter FullyQualifiedName~AgyAcpLiveTests` (needs a signed-in agy on `PATH`, spends a little quota, never runs in CI).
 
 In production the webhook is reached through nginx on the host, which terminates TLS and proxies the webhook path to the container's port published on `127.0.0.1:${PACOS_HTTP_PORT}` (`docker-compose.deploy.yml`). Set the `PACOS__WEBHOOKURL` and `PACOS_HTTP_PORT` variables of each GitHub environment (a distinct port per environment) to enable it; leaving `PACOS__WEBHOOKURL` empty keeps that environment on long polling.
 

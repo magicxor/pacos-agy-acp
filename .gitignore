@@ -419,3 +419,7 @@ Pacos/mcp.json
 .env
 
 .serena/project.yml
+
+agy-acp/target/CACHEDIR.TAG
+
+agy-acp/target/.rustc_info.json

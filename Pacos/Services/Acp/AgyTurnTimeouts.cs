@@ -1,49 +1,39 @@
 namespace Pacos.Services.Acp;
 
 /// <summary>
-/// The three nested deadlines of one agent turn, derived from a single budget so they can
-/// never be configured out of order. From the innermost outward:
+/// The two nested deadlines of one agent turn, derived from a single budget so they can never
+/// be configured out of order:
 /// <list type="number">
-/// <item><see cref="Turn"/> — enforced by agy-acp itself (<c>AGY_ACP_TURN_TIMEOUT_SECS</c>): it
-/// kills agy and reports <c>stopReason: "timeout"</c>, the only signal Pacos treats as an
-/// exhausted budget.</item>
-/// <item><see cref="CliBackstop"/> — agy's own <c>--print-timeout</c>. It must not undercut the
-/// adapter deadline (its default of 5m would cut longer budgets short); it only bounds an agy
-/// process that outlives a broken adapter.</item>
-/// <item><see cref="Watchdog"/> — the Pacos <c>session/prompt</c> timeout, which fires only when
-/// agy-acp itself stops responding. Besides its proportional margin it always leaves
-/// <see cref="AdapterCleanupAllowance"/> after the turn deadline: agy-acp still has to kill agy,
-/// drain its pipes and stream the result, and on a short budget a proportional margin alone
-/// would not cover that, losing a reply agy-acp was about to deliver.</item>
+/// <item><see cref="Turn"/> — when it passes, Pacos sends <c>session/cancel</c>. agy then ends
+/// the turn itself and whatever it produced so far is still delivered, flagged as timed out.</item>
+/// <item><see cref="Watchdog"/> — when agy has not ended the turn by then either, it is taken
+/// for hung and its process is killed. The distance to <see cref="Turn"/> is
+/// <see cref="CancelGrace"/>: agy has to stop running tools and subagents and flush the reply,
+/// which a proportional margin alone would not cover on a short budget.</item>
 /// </list>
-/// Each tier is strictly larger than the one inside it, by at least one second.
 /// </summary>
-public sealed record AgyTurnTimeouts(TimeSpan Turn, TimeSpan CliBackstop, TimeSpan Watchdog)
+public sealed record AgyTurnTimeouts(TimeSpan Turn, TimeSpan Watchdog)
 {
-    private const double CliBackstopMargin = 0.05;
-    private const double WatchdogMargin = 0.15;
+    private const double CancelGraceFraction = 0.15;
 
     /// <summary>
-    /// Time agy-acp may spend after the turn deadline before replying. Must exceed its
-    /// <c>PIPE_DRAIN_TIMEOUT</c> (5s, stdout and stderr drained concurrently) with headroom
-    /// for killing agy, the final conversation poll and delivery.
+    /// The least time agy gets to end a cancelled turn, however short the budget.
     /// </summary>
-    public static readonly TimeSpan AdapterCleanupAllowance = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan MinimumCancelGrace = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// How long agy may take to end the turn after <c>session/cancel</c>.
+    /// </summary>
+    public TimeSpan CancelGrace => Watchdog - Turn;
 
     public static AgyTurnTimeouts FromBudget(int turnSeconds)
     {
-        var backstopSeconds = turnSeconds + MarginSeconds(turnSeconds, CliBackstopMargin);
-        var watchdogSeconds = Math.Max(
-            turnSeconds + MarginSeconds(turnSeconds, WatchdogMargin),
-            turnSeconds + (int)AdapterCleanupAllowance.TotalSeconds);
-        watchdogSeconds = Math.Max(watchdogSeconds, backstopSeconds + 1);
+        var graceSeconds = Math.Max(
+            (int)Math.Ceiling(turnSeconds * CancelGraceFraction),
+            (int)MinimumCancelGrace.TotalSeconds);
 
         return new AgyTurnTimeouts(
             TimeSpan.FromSeconds(turnSeconds),
-            TimeSpan.FromSeconds(backstopSeconds),
-            TimeSpan.FromSeconds(watchdogSeconds));
+            TimeSpan.FromSeconds(turnSeconds + graceSeconds));
     }
-
-    private static int MarginSeconds(int turnSeconds, double fraction)
-        => Math.Max(1, (int)Math.Ceiling(turnSeconds * fraction));
 }

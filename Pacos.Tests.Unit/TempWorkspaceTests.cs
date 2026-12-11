@@ -6,6 +6,41 @@ namespace Pacos.Tests.Unit;
 internal sealed class TempWorkspaceTests
 {
     [Test]
+    public void HasOutputFiles_IsTrueOnlyOnceTheOutputDirectoryHoldsAFile()
+    {
+        var chatWorkingDir = Path.Combine(Path.GetTempPath(), "pacos-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(chatWorkingDir);
+
+        try
+        {
+            using var workspace = TempWorkspace.Create(chatWorkingDir);
+
+            var whenEmpty = workspace.HasOutputFiles();
+            File.WriteAllText(Path.Combine(workspace.TempDirectory, "scratch.bin"), "do not deliver");
+            File.WriteAllText(Path.Combine(workspace.InputDirectory, "attached.txt"), "from the user");
+            var withOnlyInputAndScratch = workspace.HasOutputFiles();
+            Directory.CreateDirectory(Path.Combine(workspace.OutputDirectory, "nested"));
+            var withAnEmptySubdirectory = workspace.HasOutputFiles();
+            File.WriteAllText(Path.Combine(workspace.OutputDirectory, "nested", "delivered.txt"), "deliver me");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(whenEmpty, Is.False);
+                Assert.That(withOnlyInputAndScratch, Is.False);
+                Assert.That(withAnEmptySubdirectory, Is.False);
+                Assert.That(workspace.HasOutputFiles(), Is.True);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(chatWorkingDir))
+            {
+                Directory.Delete(chatWorkingDir, recursive: true);
+            }
+        }
+    }
+
+    [Test]
     public void TempDirectory_IsScratchThatIsNeverCollectedAndIsDeletedOnDispose()
     {
         var chatWorkingDir = Path.Combine(Path.GetTempPath(), "pacos-tests", Guid.NewGuid().ToString("N"));

@@ -78,7 +78,7 @@ public sealed class MentionHandler
         IReadOnlyList<ChatInputFile> attachments)
     {
         // Exponential backoff with jitter instead of a near-instant retry: during an
-        // upstream quota storm (HTTP 429) every failed turn tears down the agy-acp
+        // upstream quota storm (HTTP 429) every failed turn tears down the agy
         // session, so an immediate retry spawns a fresh process whose own burst of
         // startup API calls only amplifies the throttling.
         var sleepDurations = Backoff.DecorrelatedJitterBackoffV2(

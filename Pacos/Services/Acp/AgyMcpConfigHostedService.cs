@@ -16,8 +16,8 @@ namespace Pacos.Services.Acp;
 /// <see cref="AgySecurityPolicyHostedService"/> owns settings.json. This is the current agy
 /// config location (verified against a live agy installation; <c>~/.gemini/antigravity-cli/
 /// mcp_config.json</c> is the pre-migration legacy path). The ACP route (session/new
-/// mcpServers) is a dead end: the agy-acp adapter ignores request params entirely, so the
-/// config file is the only channel agy actually reads.
+/// mcpServers) is deliberately not used: agy renames a client-supplied server whose name
+/// collides with a configured one, and the security policy grants MCP tools by server name.
 ///
 /// Like the security policy, the file is owned by code: a stale or hand-edited config on the
 /// state volume is overwritten, and a write failure stops the application (the same broken

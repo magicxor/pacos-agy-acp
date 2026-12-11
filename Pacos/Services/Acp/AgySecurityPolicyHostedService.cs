@@ -1,5 +1,6 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Pacos.Models.Options;
@@ -12,14 +13,14 @@ namespace Pacos.Services.Acp;
 /// the bot begins accepting messages (and therefore before any <c>agy</c>
 /// process is spawned).
 ///
-/// Since agy 1.1.3/1.1.4 headless (<c>agy -p</c>) mode is fail-closed: it honors
-/// this settings.json (permissions, file access, agent mode, artifact review) and
-/// auto-denies any action that would require an interactive confirmation, so the
+/// The policy is fail-closed. <c>agy acp</c> honors the permission rules of this
+/// settings.json and, for any action they neither allow nor deny, asks its client — and
+/// Pacos refuses every such request (see <see cref="AcpPermissionResponder"/>). So the
 /// <c>allow</c> list below is load-bearing — everything the agent legitimately
 /// needs (workspace/brain file I/O, MCP tools, web access) must be
 /// explicitly allowed or the bot stops working.
 ///
-/// Matching semantics (verified empirically against agy 1.1.4 headless runs):
+/// Matching semantics (verified empirically against agy 1.1.4, unchanged in the 1.5 docs):
 /// precedence is Deny &gt; Ask &gt; Allow; file rules are literal absolute paths that
 /// cover the whole subtree; <c>command(...)</c> targets are
 /// matched LITERALLY unless the target starts with <c>regex:</c>. A regex target is
@@ -46,9 +47,12 @@ namespace Pacos.Services.Acp;
 /// </summary>
 public sealed class AgySecurityPolicyHostedService : IHostedService
 {
+    private const string GeminiModelProvider = "gemini";
+
     private static readonly JsonSerializerOptions PolicyJsonOptions = new()
     {
         WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         // Keep regex characters such as '+', '<', '>', '&' literal instead of
         // emitting \uXXXX escapes, so the generated policy is human-readable.
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
@@ -58,6 +62,7 @@ public sealed class AgySecurityPolicyHostedService : IHostedService
     private readonly string _workspaceRoot;
     private readonly string _commandRuleMode;
     private readonly string _chatModel;
+    private readonly bool _usesGeminiApiKey;
     private readonly IReadOnlyCollection<string> _mcpServerNames;
 
     public AgySecurityPolicyHostedService(
@@ -68,6 +73,7 @@ public sealed class AgySecurityPolicyHostedService : IHostedService
         _workspaceRoot = NormalizePath(AcpSessionPool.ResolveRoot(options.Value));
         _commandRuleMode = (options.Value.AgyCommandRuleMode ?? "denyall").Trim().ToLowerInvariant();
         _chatModel = options.Value.ChatModel;
+        _usesGeminiApiKey = !string.IsNullOrWhiteSpace(options.Value.GeminiApiKey);
         _mcpServerNames = options.Value.McpServers.Keys.ToArray();
     }
 
@@ -153,11 +159,11 @@ public sealed class AgySecurityPolicyHostedService : IHostedService
         // see AgyMcpConfigHostedService) are allowed. mcp(...) targets are matched
         // LITERALLY as "server/tool" ids; the only recognized wildcards are the
         // global mcp(*) and the per-server mcp(server/*), and the regex: prefix is
-        // NOT supported for mcp (all verified empirically on agy 1.1.4 headless:
+        // NOT supported for mcp (all verified empirically on agy 1.1.4:
         // mcp(name) and mcp(name*) never match and the tool call is auto-denied).
         // There is deliberately NO blanket mcp(*) deny: Deny > Allow, so it would
-        // make these allows dead; headless agy is fail-closed and auto-denies every
-        // MCP tool that matches no allow rule anyway.
+        // make these allows dead; an MCP tool that matches no allow rule is asked
+        // about and refused anyway.
         foreach (var serverName in _mcpServerNames)
         {
             allow.Add($"mcp({serverName}/*)");
@@ -184,7 +190,7 @@ public sealed class AgySecurityPolicyHostedService : IHostedService
         // The per-chat workspace root and the agy brain staging dir are the only
         // file locations the agent may touch. The brain dir lies outside the
         // workspace, so without this explicit allow every write to it would be
-        // auto-denied in headless mode.
+        // asked about and refused.
         AllowReadWrite(_workspaceRoot);
         AllowReadWrite($"{cli}/brain");
 
@@ -215,23 +221,33 @@ public sealed class AgySecurityPolicyHostedService : IHostedService
 
         AppendCommandRules(deny);
 
-        // Headless agy (>= 1.1.3) honors these settings and auto-denies anything
-        // that would need an interactive confirmation, so every review pause must
-        // be resolved up front:
+        // Nobody is there to confirm anything — every permission request is refused —
+        // so every review pause must be resolved up front:
         // - agentMode "accept-edits": skip the request-review diff pause before
-        //   file writes (permission deny rules still take precedence).
-        // - toolPermission "request-review": allowlisted commands run, everything
-        //   else asks and is therefore auto-denied in headless mode. "strict" is
-        //   NOT usable here: it prompts even for allowlisted commands (verified on
-        //   1.1.4), which headless mode turns into a blanket auto-deny.
+        //   file writes (permission deny rules still take precedence). An ACP session
+        //   ignores this key and starts in "default" (verified on 1.5.28), which is why
+        //   AcpSessionSetup sets the mode on every session; the key covers anything
+        //   else that reads the CLI's default.
+        // - model: ignored by an ACP session in the same way, and selected per session
+        //   by AcpSessionSetup. agy stores this key by label, so with a model id in
+        //   ChatModel it simply names no model.
+        // - modelProvider "gemini", only with a Gemini API key configured: GEMINI_API_KEY
+        //   in the environment has no effect on its own, this is what makes agy send its
+        //   model requests to the Gemini API with that key.
+        // - toolPermission "request-review": allowlisted actions run, everything
+        //   else asks and is therefore refused. "strict" is
+        //   NOT usable here: it prompts even for allowlisted actions (verified on
+        //   1.1.4), which would turn into a blanket refusal.
         // - artifactReviewPolicy "always-proceed": never pause on agy's own plan/
         //   report artifacts (they live in the allowlisted brain dir anyway).
         // - trustedWorkspaces: pre-trust the workspace root (covers every per-chat
-        //   subdirectory) so headless runs never hit the folder-trust gate.
+        //   subdirectory) so a session never hits the folder-trust gate.
+        // Telemetry is not set here: agy no longer reads enableTelemetry from settings.json
+        // (the choice is saved with the account). AcpSessionPool passes --disable-telemetry.
         var policy = new
         {
-            enableTelemetry = false,
             model = _chatModel,
+            modelProvider = _usesGeminiApiKey ? GeminiModelProvider : null,
             agentMode = "accept-edits",
             toolPermission = "request-review",
             artifactReviewPolicy = "always-proceed",
@@ -288,7 +304,7 @@ public sealed class AgySecurityPolicyHostedService : IHostedService
         // $HOME itself cannot be denied (the agy brain lives under it).
         string[] homeEntries =
         [
-            ".ssh", ".openab", ".config", ".cache", ".local", ".npm",
+            ".ssh", ".config", ".cache", ".local", ".npm",
             ".bashrc", ".profile", ".bash_history", ".bash_logout",
             ".gitconfig", ".netrc", ".aws", ".docker", ".kube",
         ];
@@ -314,7 +330,7 @@ public sealed class AgySecurityPolicyHostedService : IHostedService
         }
 
         // Inside antigravity-cli deny everything sensitive but NOT brain:
-        // conversation DBs (cross-chat history), the agy-acp session map, and our
+        // conversation DBs and their summaries (cross-chat history), and our
         // own policy file (so the agent can never weaken its own sandbox). brain and
         // mcp are deliberately omitted — they are the only entries the agent may touch,
         // and both are granted in BuildSettingsJson (brain read+write, mcp read only).
@@ -324,11 +340,12 @@ public sealed class AgySecurityPolicyHostedService : IHostedService
         // per-chat skills live under the workspace root and stay writable.
         string[] cliEntries =
         [
-            "antigravity-oauth-token", "bin", "builtin", "cache", "cli.log",
-            "conversations", "history.jsonl", "implicit", "installation_id",
+            "annotations", "antigravity-oauth-token", "bin", "builtin", "cache", "cli.log",
+            "conversation_summaries.db", "conversations", "crashes", "history.jsonl",
+            "implicit", "installation_id", "jetbox_summaries_proto.pb", "jetski_state.pbtxt",
             "keybindings.json", "knowledge", "last_check.timestamp", "log",
-            "mcp-server-enablement.json", "mcp_config.json", "scratch",
-            "sessions.json", "settings.json", "skills", "updater",
+            "mcp-server-enablement.json", "mcp_config.json", "plugin_data", "presence",
+            "scratch", "sessions.json", "settings.json", "skills", "updater",
         ];
         foreach (var entry in cliEntries)
         {

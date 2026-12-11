@@ -1,39 +1,5 @@
 # See https://aka.ms/customizecontainer to learn how to customize your debug container and how Visual Studio uses this Dockerfile to build your images for faster debugging.
 
-# --- Build the agy-acp ACP adapter (Rust) ---
-FROM rust:1-bookworm AS adapter-builder
-WORKDIR /build
-COPY agy-acp/Cargo.toml agy-acp/Cargo.lock ./
-RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --release && rm -rf src
-COPY agy-acp/src/ src/
-RUN touch src/main.rs && cargo build --release
-
-# --- Download agy (Google Antigravity CLI) and patch out the "server restart" notice ---
-# agy-acp runs `agy --conversation <id> -p ...` once per turn, and every resume makes agy append a
-# persistent "[Notice] All your subagents and background tasks have been stopped due to server
-# restart" system step to the conversation, bloating the model context by one copy per turn.
-# The patcher finds cortex.(*CascadeManager).sendRecoveryMessage by signature and turns it into a
-# no-op. It fails the build if the signature is not found, so re-check it on every AGY_VERSION bump.
-FROM python:3.13-slim-bookworm AS agy-patcher
-# agy (Google Antigravity CLI) — pinned to a known-good version
-ARG AGY_VERSION=1.3.5
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl \
-    && rm -rf /var/lib/apt/lists/*
-RUN ARCH=$(dpkg --print-architecture) && \
-    case "$ARCH" in \
-      amd64) ASSET="agy_cli_linux_x64.tar.gz" ;; \
-      arm64) ASSET="agy_cli_linux_arm64.tar.gz" ;; \
-      *) echo "unsupported arch: $ARCH" && exit 1 ;; \
-    esac && \
-    mkdir /out && \
-    curl -fsSL "https://github.com/google-antigravity/antigravity-cli/releases/download/${AGY_VERSION}/${ASSET}" \
-      | tar -xz -C /out && \
-    mv /out/antigravity /out/agy && \
-    chmod +x /out/agy
-COPY Pacos/scripts/patch_agy_recovery_notice.py /tmp/patch_agy_recovery_notice.py
-RUN python /tmp/patch_agy_recovery_notice.py /out/agy
-
 # --- Build & publish the .NET bot ---
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 ARG BUILD_CONFIGURATION=Release
@@ -49,19 +15,30 @@ FROM build AS publish
 ARG BUILD_CONFIGURATION=Release
 RUN dotnet publish "./Pacos.csproj" -c $BUILD_CONFIGURATION -o /app/publish /p:UseAppHost=false
 
-# --- Runtime image: ASP.NET Core runtime + agy CLI + agy-acp adapter ---
+# --- Runtime image: ASP.NET Core runtime + agy CLI ---
 # ASP.NET Core (not the plain .NET runtime) because the bot serves the optional Telegram webhook.
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl jq tini procps ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
-# Install the patched agy built by the agy-patcher stage.
-COPY --from=agy-patcher /out/agy /usr/local/bin/agy
-RUN chmod +x /usr/local/bin/agy
-
-# The bot spawns `agy-acp`, which in turn spawns `agy`; both must be on PATH.
-COPY --from=adapter-builder /build/target/release/agy-acp /usr/local/bin/agy-acp
+# Install agy (Google Antigravity CLI), pinned to a known-good version. The bot runs one
+# `agy acp` process - the CLI's built-in ACP server - per chat, so agy must be on PATH.
+# On every AGY_VERSION bump re-check the one thing Pacos reads from agy that the protocol does
+# not specify: how a failed turn (quota, model unreachable) is reported. 1.5.28 ends such a turn
+# normally and sends the error as an agent message: a warning sign and one line of text, on a
+# line of its own - see AgyErrorNotice, and its tests, which pin a captured sample.
+ARG AGY_VERSION=1.5.28
+RUN ARCH=$(dpkg --print-architecture) && \
+    case "$ARCH" in \
+      amd64) ASSET="agy_cli_linux_x64.tar.gz" ;; \
+      arm64) ASSET="agy_cli_linux_arm64.tar.gz" ;; \
+      *) echo "unsupported arch: $ARCH" && exit 1 ;; \
+    esac && \
+    curl -fsSL "https://github.com/google-antigravity/antigravity-cli/releases/download/${AGY_VERSION}/${ASSET}" \
+      | tar -xz -C /usr/local/bin && \
+    mv /usr/local/bin/antigravity /usr/local/bin/agy && \
+    chmod +x /usr/local/bin/agy
 
 # Install the GalleryDl MCP server (https://github.com/magicxor/GalleryDlManager),
 # pinned to a released version. The framework-dependent build is arch-neutral IL;
@@ -136,7 +113,7 @@ RUN mkdir -p /opt/quickchart-mcp && \
 # which owns the per-chat history of which releases a chat has already been offered. Unlike the
 # other servers it writes no files, so there is no path allow-list to empty out - and the chat it
 # serves is not configured here either: it comes from TELEGRAM_CHAT_ID, which AcpSessionPool
-# injects into each chat's agy-acp process. What IS emptied is the baked-in BaseUrl, which points
+# injects into each chat's agy process. What IS emptied is the baked-in BaseUrl, which points
 # at localhost and is never right inside this container: fail-closed, so a missing env override
 # stops the server at startup instead of failing every tool call with a connection error.
 ENV MOVIEADVISOR_MCP_VERSION=0.0.0-alpha.4
@@ -165,8 +142,8 @@ COPY --from=publish --chown=agent:agent /app/publish .
 # The agy security policy (deny ALL shell commands, restrict file access to the
 # per-chat workspace and brain dir) is enforced in code at startup — see
 # AgySecurityPolicyHostedService — so it can never be forgotten or shadowed.
-# File delivery goes through the filemcp MCP server, not the shell. Headless agy
-# >= 1.1.3 is fail-closed: everything outside the allow list is auto-denied.
+# File delivery goes through the filemcp MCP server, not the shell. The policy is
+# fail-closed: for everything outside the allow list agy asks the bot, which refuses.
 
 USER agent
 # Telegram webhook endpoint (only mapped when Pacos__WebhookUrl is set); the aspnet base image

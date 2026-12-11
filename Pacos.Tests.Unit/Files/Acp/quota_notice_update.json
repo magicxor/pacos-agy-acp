@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+    "sessionId": "11111111-2222-3333-4444-555555555555",
+    "update": {
+      "sessionUpdate": "agent_message_chunk",
+      "content": {
+        "type": "text",
+        "text": "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 40h47m29s.\n"
+      },
+      "messageId": "step-1"
+    }
+  }
+}
