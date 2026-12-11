@@ -8,7 +8,7 @@ using Pacos.Services.ImageConversion;
 namespace Pacos.Services.GenerativeAi;
 
 /// <summary>
-/// Application-level facade over the agy-acp session pool. It builds the textual
+/// Application-level facade over the agy session pool. It builds the textual
 /// prompt (persona lives in a per-chat steering file, tool instructions in per-chat
 /// agent skills — see <see cref="ChatWorkspaceProvisioner"/>), shuttles attached files
 /// through a per-turn scratch directory, and returns the agent's reply together
@@ -67,7 +67,7 @@ public sealed class ChatService : IAsyncDisposable
 
             var prompt = BuildPrompt(messageText, inputFiles, workspace.OutputDirectory, workspace.TempDirectory);
 
-            var result = await _sessionPool.PromptAsync(chatId, prompt, CancellationToken.None);
+            var result = await _sessionPool.PromptAsync(chatId, prompt, workspace.HasOutputFiles, CancellationToken.None);
 
             var outputFiles = workspace.CollectOutputFiles();
             if (outputFiles.Count > 0)

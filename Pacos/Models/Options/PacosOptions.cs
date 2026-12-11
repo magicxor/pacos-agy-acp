@@ -25,9 +25,11 @@ public sealed class PacosOptions
     public Uri? WebhookUrl { get; set; }
 
     /// <summary>
-    /// Name of the model written into the agy permission policy
-    /// (the <c>model</c> field of <c>settings.json</c>), e.g.
-    /// <c>Gemini 3.5 Flash (High)</c>.
+    /// The model every chat session runs on: a label or an id from <c>agy models</c>, e.g.
+    /// <c>Gemini 4 Hydrogen (High)</c> or <c>gemini-4-hydrogen-high</c> (both include the
+    /// thinking level). It is selected for each new session over ACP — agy does not take a
+    /// session's model from <c>settings.json</c> — and a name agy does not offer fails the
+    /// session instead of silently running another model.
     /// </summary>
     [Required]
     [MinLength(1)]
@@ -37,8 +39,8 @@ public sealed class PacosOptions
     /// Optional model to retry a prompt on when the primary <see cref="ChatModel"/>
     /// fails with a quota/rate-limit error (HTTP 429 / RESOURCE_EXHAUSTED). Pick a
     /// model billed against a different quota pool than the primary one (e.g. a
-    /// Claude or GPT model when the primary is Gemini); the value must exactly
-    /// match a label from <c>agy models</c>, e.g. <c>Claude Sonnet 4.6 (Thinking)</c>.
+    /// Claude model when the primary is Gemini); like <see cref="ChatModel"/>, the value is a
+    /// label or an id from <c>agy models</c>, e.g. <c>Claude Sonnet 5.5 (Medium)</c>.
     /// After a successful fallback turn the chat keeps its fallback session (and
     /// conversation context) until the session is next torn down — by an error, a
     /// reset command or a restart — after which the next session starts on the
@@ -47,12 +49,14 @@ public sealed class PacosOptions
     public string? FallbackChatModel { get; set; }
 
     /// <summary>
-    /// Executable used to spawn the agy-acp ACP adapter process.
+    /// The agy (Google Antigravity CLI) executable. Each chat gets its own
+    /// <c>agy acp</c> process, the CLI's built-in ACP server.
     /// </summary>
-    public string AgyAcpCommand { get; set; } = "agy-acp";
+    public string AgyAcpCommand { get; set; } = "agy";
 
     /// <summary>
-    /// Extra command-line arguments passed to the agy-acp process itself.
+    /// Extra flags appended to <c>agy acp</c>, after the ones Pacos always passes
+    /// (see <see cref="Services.Acp.AcpSessionPool.BuildArguments"/>), e.g. <c>--log-file</c>.
     /// </summary>
     public string[] AgyAcpArgs { get; set; } = [];
 
@@ -66,18 +70,12 @@ public sealed class PacosOptions
     public string? WorkingDirectoryRoot { get; set; }
 
     /// <summary>
-    /// Extra arguments forwarded to every underlying <c>agy</c> invocation via the
-    /// <c>AGY_EXTRA_ARGS</c> environment variable (whitespace separated). Must not contain
-    /// <c>--print-timeout</c>: the turn deadlines are all derived from
-    /// <see cref="PromptTimeoutSeconds"/>, and an override would reorder them.
-    /// </summary>
-    [RegularExpression("(?s)(?!.*--print-timeout).*", ErrorMessage = "AgyExtraArgs must not contain --print-timeout; set PromptTimeoutSeconds instead.")]
-    public string? AgyExtraArgs { get; set; }
-
-    /// <summary>
-    /// Optional Gemini API key passed to the agy subprocess (as <c>GEMINI_API_KEY</c>)
-    /// for non-interactive authentication. When empty, agy relies on its own
-    /// persisted OAuth credentials (e.g. <c>~/.gemini</c>).
+    /// Optional Gemini API key for non-interactive authentication. It is passed to the agy
+    /// subprocess as <c>GEMINI_API_KEY</c> and, since the variable has no effect on its own,
+    /// <c>modelProvider</c> in <c>settings.json</c> is set to <c>gemini</c> with it, which sends
+    /// model requests straight to the Gemini API. The models on offer are then those of the
+    /// API key (check <c>agy models</c>), not those of a signed-in account. When empty, agy
+    /// relies on its own persisted OAuth credentials (e.g. <c>~/.gemini</c>).
     /// </summary>
     public string? GeminiApiKey { get; set; }
 
@@ -94,9 +92,9 @@ public sealed class PacosOptions
     public string? Crawl4AiApiToken { get; set; }
 
     /// <summary>
-    /// Budget (in seconds) for a single agent turn. agy-acp ends a turn that runs this long
-    /// and reports it as timed out; agy's <c>--print-timeout</c> and the Pacos
-    /// <c>session/prompt</c> watchdog are derived from it with increasing margins (see
+    /// Budget (in seconds) for a single agent turn. Pacos cancels a turn that runs this long
+    /// and delivers what it produced so far as timed out; the watchdog that kills an agy which
+    /// does not even end the cancelled turn is derived from it (see
     /// <see cref="Services.Acp.AgyTurnTimeouts"/>).
     /// </summary>
     [Range(1, 3600)]
@@ -117,8 +115,8 @@ public sealed class PacosOptions
     /// MCP servers agy should load, keyed by server name. Written to
     /// <c>~/.gemini/config/mcp_config.json</c> on startup by
     /// <see cref="Services.Acp.AgyMcpConfigHostedService"/>; the security policy
-    /// allows MCP tool calls only for the server names listed here (everything
-    /// else is auto-denied by headless agy). Env values may contain
+    /// allows MCP tool calls only for the server names listed here (for everything
+    /// else agy asks Pacos, which refuses). Env values may contain
     /// <see cref="Const.WorkspaceRootPlaceholder"/>, which is replaced at startup
     /// with the resolved workspace root (<see cref="Services.Acp.AcpSessionPool.ResolveRoot"/>),
     /// so file-saving allow-lists always track <see cref="WorkingDirectoryRoot"/>.
@@ -182,7 +180,7 @@ public sealed class PacosOptions
         // Writes no files, so it needs no path allow-list; its state is per chat and lives in
         // the REST API behind it. The chat identity deliberately does NOT belong here: the
         // server reads it from TELEGRAM_CHAT_ID, which AcpSessionPool injects into each chat's
-        // agy-acp process and agy passes on to the MCP servers it spawns. Pinning it in this
+        // agy process and agy passes on to the MCP servers it spawns. Pinning it in this
         // env block would give every chat the same value — that is, one shared history.
         ["movieadvisor"] = new McpServer
         {
@@ -213,8 +211,9 @@ public sealed class PacosOptions
     /// <item><c>denyall</c> (default) — block every shell command by denying the
     /// <c>command(*)</c> verb. The agent has no legitimate
     /// use for the shell: file delivery goes through the filemcp MCP server.</item>
-    /// <item><c>off</c> — no command rules at all (agy default-allows commands). For
-    /// local debugging only.</item>
+    /// <item><c>off</c> — no command rules at all, for local debugging only. Only the commands
+    /// agy allows by its own defaults run then: about any other it asks, and Pacos refuses
+    /// every permission request.</item>
     /// </list>
     /// </summary>
     public string AgyCommandRuleMode { get; set; } = "denyall";
