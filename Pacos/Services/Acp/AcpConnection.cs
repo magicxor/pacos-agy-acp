@@ -33,8 +33,8 @@ public sealed class AcpConnection : IAsyncDisposable
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _pending = new();
     private readonly Lock _turnGate = new();
 
-    // Set only while a prompt is in flight: agy also pushes updates between turns (a background
-    // task waking the agent), and that text belongs to no reply.
+    // Set from the moment a prompt is sent until its response is read: agy also pushes updates
+    // between turns (a background task waking the agent), and that text belongs to no reply.
     private TurnBuffer? _turn;
     private long _nextId;
 
@@ -137,14 +137,14 @@ public sealed class AcpConnection : IAsyncDisposable
         AgyTurnTimeouts timeouts,
         CancellationToken cancellationToken)
     {
-        var turn = new TurnBuffer();
+        var id = Interlocked.Increment(ref _nextId);
+        var completion = RegisterPending(id);
+
+        var turn = new TurnBuffer(id);
         lock (_turnGate)
         {
             _turn = turn;
         }
-
-        var id = Interlocked.Increment(ref _nextId);
-        var completion = RegisterPending(id);
 
         try
         {
@@ -177,10 +177,7 @@ public sealed class AcpConnection : IAsyncDisposable
         finally
         {
             _pending.TryRemove(id, out _);
-            lock (_turnGate)
-            {
-                _turn = null;
-            }
+            DetachTurn(id);
         }
     }
 
@@ -348,7 +345,25 @@ public sealed class AcpConnection : IAsyncDisposable
             && id.TryGetInt64(out var requestId)
             && _pending.TryRemove(requestId, out var completion))
         {
+            // Here, on the read loop, and not where the prompt's caller resumes: by then the
+            // loop may already have read whatever agy sent after the response.
+            DetachTurn(requestId);
             CompletePending(completion, root);
+        }
+    }
+
+    /// <summary>
+    /// Ends the collecting of agent text for the prompt with this request id, if it is still
+    /// the one in flight.
+    /// </summary>
+    private void DetachTurn(long requestId)
+    {
+        lock (_turnGate)
+        {
+            if (_turn?.RequestId == requestId)
+            {
+                _turn = null;
+            }
         }
     }
 
@@ -459,6 +474,16 @@ public sealed class AcpConnection : IAsyncDisposable
     private sealed class TurnBuffer
     {
         private readonly List<(string? MessageId, StringBuilder Text)> _messages = [];
+
+        public TurnBuffer(long requestId)
+        {
+            RequestId = requestId;
+        }
+
+        /// <summary>
+        /// The id of the <c>session/prompt</c> request whose reply this is.
+        /// </summary>
+        public long RequestId { get; }
 
         public void Append(string? messageId, string text)
         {

@@ -162,6 +162,37 @@ internal sealed class AcpConnectionTests
     }
 
     /// <summary>
+    /// The reply ends where the prompt's response arrives: whatever agy sends next is read
+    /// before the caller gets to collect the reply, and must not end up in it.
+    /// </summary>
+    [Test]
+    public async Task PromptAsync_LeavesOutTextThatFollowsThePromptResponse()
+    {
+        await using var transport = new ScriptedAcpTransport(static request => AcpWire.MethodOf(request) == Prompt
+            ? [AcpWire.MessageChunk("reply"), AcpWire.Result(request, EndTurn), AcpWire.MessageChunk("a background task woke the agent", "step-9")]
+            : []);
+        await using var connection = Connect(transport);
+
+        var result = await connection.PromptAsync(AcpWire.SessionId, "hi", Timeouts, CancellationToken.None);
+
+        Assert.That(result.Text, Is.EqualTo("reply"));
+    }
+
+    [Test]
+    public async Task PromptAsync_StillRecognizesAFailedTurn_WhenTextFollowsThePromptResponse()
+    {
+        var quotaNotice = AcpWire.ReadCapture("quota_notice_update.json");
+        await using var transport = new ScriptedAcpTransport(request => AcpWire.MethodOf(request) == Prompt
+            ? [quotaNotice, AcpWire.Result(request, EndTurn), AcpWire.MessageChunk("a background task woke the agent", "step-9")]
+            : []);
+        await using var connection = Connect(transport);
+
+        var exception = Assert.ThrowsAsync<AcpException>(() => connection.PromptAsync(AcpWire.SessionId, "hi", Timeouts, CancellationToken.None));
+
+        Assert.That(exception.IsQuotaError, Is.True);
+    }
+
+    /// <summary>
     /// agy 1.5.28 reports an exhausted quota as an ordinary reply; the captured one must come
     /// out as a quota error, or the fallback model would never be tried.
     /// </summary>
