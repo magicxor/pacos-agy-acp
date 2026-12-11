@@ -62,6 +62,15 @@ public sealed class TempWorkspace : IDisposable
     }
 
     /// <summary>
+    /// True when the agent has placed at least one file in the output directory.
+    /// </summary>
+    public bool HasOutputFiles()
+    {
+        return Directory.Exists(OutputDirectory)
+               && Directory.EnumerateFiles(OutputDirectory, "*", SearchOption.AllDirectories).Any();
+    }
+
+    /// <summary>
     /// Reads every file the agent placed in the output directory into memory.
     /// </summary>
     public IReadOnlyList<OutputFile> CollectOutputFiles()

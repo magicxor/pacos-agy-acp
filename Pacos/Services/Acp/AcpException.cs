@@ -4,10 +4,10 @@ using System.Text.Json;
 namespace Pacos.Services.Acp;
 
 /// <summary>
-/// Raised when agy reports a JSON-RPC error, fails a turn (see <see cref="AgyErrorNotice"/>),
+/// Raised when agy reports a JSON-RPC error, fails a turn (see <see cref="AgyTurnFailedException"/>),
 /// terminates unexpectedly, or otherwise violates the expected protocol flow.
 /// </summary>
-public sealed class AcpException : Exception
+public class AcpException : Exception
 {
     private const long AuthenticationRequiredCode = -32000;
     private const long InvalidParamsCode = -32602;

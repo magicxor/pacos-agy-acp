@@ -187,7 +187,7 @@ internal sealed class AcpConnectionTests
             : []);
         await using var connection = Connect(transport);
 
-        var exception = Assert.ThrowsAsync<AcpException>(() => connection.PromptAsync(AcpWire.SessionId, "hi", Timeouts, CancellationToken.None));
+        var exception = Assert.ThrowsAsync<AgyTurnFailedException>(() => connection.PromptAsync(AcpWire.SessionId, "hi", Timeouts, CancellationToken.None));
 
         Assert.That(exception.IsQuotaError, Is.True);
     }
@@ -205,7 +205,7 @@ internal sealed class AcpConnectionTests
             : []);
         await using var connection = Connect(transport);
 
-        var exception = Assert.ThrowsAsync<AcpException>(() => connection.PromptAsync(AcpWire.SessionId, "hi", Timeouts, CancellationToken.None));
+        var exception = Assert.ThrowsAsync<AgyTurnFailedException>(() => connection.PromptAsync(AcpWire.SessionId, "hi", Timeouts, CancellationToken.None));
 
         Assert.Multiple(() =>
         {

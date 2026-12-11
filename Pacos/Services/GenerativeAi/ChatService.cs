@@ -67,7 +67,7 @@ public sealed class ChatService : IAsyncDisposable
 
             var prompt = BuildPrompt(messageText, inputFiles, workspace.OutputDirectory, workspace.TempDirectory);
 
-            var result = await _sessionPool.PromptAsync(chatId, prompt, CancellationToken.None);
+            var result = await _sessionPool.PromptAsync(chatId, prompt, workspace.HasOutputFiles, CancellationToken.None);
 
             var outputFiles = workspace.CollectOutputFiles();
             if (outputFiles.Count > 0)

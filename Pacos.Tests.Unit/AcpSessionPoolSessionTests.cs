@@ -18,6 +18,9 @@ internal sealed class AcpSessionPoolSessionTests
     private const string SetConfigOption = "session/set_config_option";
     private const string Prompt = "session/prompt";
 
+    private static readonly Func<bool> NoOutput = static () => false;
+    private static readonly Func<bool> SomeOutput = static () => true;
+
     private static readonly string[] SessionSetupThenTwoPrompts =
     [
         "initialize", "session/new", "session/set_mode", SetConfigOption, Prompt, Prompt,
@@ -29,8 +32,8 @@ internal sealed class AcpSessionPoolSessionTests
         var agy = new ScriptedAgy(static (_, request) => Reply(request, "ответ"));
         await using var pool = CreatePool(agy, new FakeTimeProvider());
 
-        var first = await pool.PromptAsync(ChatId, "раз", CancellationToken.None);
-        var second = await pool.PromptAsync(ChatId, "два", CancellationToken.None);
+        var first = await pool.PromptAsync(ChatId, "раз", NoOutput, CancellationToken.None);
+        var second = await pool.PromptAsync(ChatId, "два", NoOutput, CancellationToken.None);
 
         Assert.Multiple(() =>
         {
@@ -48,8 +51,8 @@ internal sealed class AcpSessionPoolSessionTests
         var agy = new ScriptedAgy(static (_, request) => Reply(request, "ok"));
         await using var pool = CreatePool(agy, new FakeTimeProvider());
 
-        await pool.PromptAsync(ChatId, "hi", CancellationToken.None);
-        await pool.PromptAsync(OtherChatId, "hi", CancellationToken.None);
+        await pool.PromptAsync(ChatId, "hi", NoOutput, CancellationToken.None);
+        await pool.PromptAsync(OtherChatId, "hi", NoOutput, CancellationToken.None);
 
         Assert.Multiple(() =>
         {
@@ -72,8 +75,8 @@ internal sealed class AcpSessionPoolSessionTests
             : Reply(request, "ответ запасной модели"));
         await using var pool = CreatePool(agy, new FakeTimeProvider(), fallbackModel: FallbackModel);
 
-        var result = await pool.PromptAsync(ChatId, "hi", CancellationToken.None);
-        var followUp = await pool.PromptAsync(ChatId, "ещё", CancellationToken.None);
+        var result = await pool.PromptAsync(ChatId, "hi", NoOutput, CancellationToken.None);
+        var followUp = await pool.PromptAsync(ChatId, "ещё", NoOutput, CancellationToken.None);
 
         Assert.Multiple(() =>
         {
@@ -86,6 +89,30 @@ internal sealed class AcpSessionPoolSessionTests
         });
     }
 
+    /// <summary>
+    /// A turn that wrote its files and then ran out of quota has done its work: the files go
+    /// out as they are. Falling back would redo the turn next to them, and failing would
+    /// throw them away with the turn's workspace.
+    /// </summary>
+    [Test]
+    public async Task PromptAsync_ReturnsAnEmptyReply_WhenTheFailedTurnHadProducedOutput()
+    {
+        var quotaNotice = AcpWire.ReadCapture("quota_notice_update.json");
+        var agy = new ScriptedAgy((_, request) => [quotaNotice, AcpWire.Result(request, EndTurn)]);
+        await using var pool = CreatePool(agy, new FakeTimeProvider(), fallbackModel: FallbackModel);
+
+        var result = await pool.PromptAsync(ChatId, "нарисуй график", SomeOutput, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Text, Is.Empty);
+            Assert.That(result.TimedOut, Is.False);
+            Assert.That(agy.Processes, Has.Count.EqualTo(1));
+            Assert.That(agy.Processes[0].IsAlive, Is.True);
+            Assert.That(ModelsSelectedBy(agy.Processes[0]), Is.EqualTo(new[] { ChatModel }));
+        });
+    }
+
     [Test]
     public async Task PromptAsync_FailsWithTheQuotaError_AndDropsTheSession_WithoutAFallbackModel()
     {
@@ -95,8 +122,8 @@ internal sealed class AcpSessionPoolSessionTests
             : Reply(request, "ok"));
         await using var pool = CreatePool(agy, new FakeTimeProvider());
 
-        var exception = Assert.ThrowsAsync<AcpException>(() => pool.PromptAsync(ChatId, "hi", CancellationToken.None));
-        var retry = await pool.PromptAsync(ChatId, "hi", CancellationToken.None);
+        var exception = Assert.ThrowsAsync<AgyTurnFailedException>(() => pool.PromptAsync(ChatId, "hi", NoOutput, CancellationToken.None));
+        var retry = await pool.PromptAsync(ChatId, "hi", NoOutput, CancellationToken.None);
 
         Assert.Multiple(() =>
         {
@@ -115,7 +142,7 @@ internal sealed class AcpSessionPoolSessionTests
         var time = new FakeTimeProvider();
         await using var pool = CreatePool(agy, time, promptTimeoutSeconds: 5);
 
-        var turn = pool.PromptAsync(ChatId, "hi", CancellationToken.None);
+        var turn = pool.PromptAsync(ChatId, "hi", NoOutput, CancellationToken.None);
         for (var second = 0; second < 600 && !turn.IsCompleted; second++)
         {
             await AdvanceAsync(time, TimeSpan.FromSeconds(1));
@@ -136,12 +163,12 @@ internal sealed class AcpSessionPoolSessionTests
         var time = new FakeTimeProvider();
         await using var pool = CreatePool(agy, time, idleTimeoutMinutes: 30);
 
-        await pool.PromptAsync(ChatId, "hi", CancellationToken.None);
+        await pool.PromptAsync(ChatId, "hi", NoOutput, CancellationToken.None);
         await AdvanceAsync(time, TimeSpan.FromMinutes(29));
         var aliveWithinTheTimeout = agy.Processes[0].IsAlive;
         await AdvanceAsync(time, TimeSpan.FromMinutes(3));
         var aliveAfterTheTimeout = agy.Processes[0].IsAlive;
-        await pool.PromptAsync(ChatId, "hi again", CancellationToken.None);
+        await pool.PromptAsync(ChatId, "hi again", NoOutput, CancellationToken.None);
 
         Assert.Multiple(() =>
         {
@@ -161,7 +188,7 @@ internal sealed class AcpSessionPoolSessionTests
 
         for (var prompt = 0; prompt < 5; prompt++)
         {
-            await pool.PromptAsync(ChatId, "hi", CancellationToken.None);
+            await pool.PromptAsync(ChatId, "hi", NoOutput, CancellationToken.None);
             await AdvanceAsync(time, TimeSpan.FromMinutes(20));
         }
 
@@ -179,7 +206,7 @@ internal sealed class AcpSessionPoolSessionTests
         var time = new FakeTimeProvider();
         await using var pool = CreatePool(agy, time, idleTimeoutMinutes: 0);
 
-        await pool.PromptAsync(ChatId, "hi", CancellationToken.None);
+        await pool.PromptAsync(ChatId, "hi", NoOutput, CancellationToken.None);
         await AdvanceAsync(time, TimeSpan.FromDays(2));
 
         Assert.That(agy.Processes[0].IsAlive, Is.True);
@@ -191,9 +218,9 @@ internal sealed class AcpSessionPoolSessionTests
         var agy = new ScriptedAgy(static (_, request) => Reply(request, "ok"));
         await using var pool = CreatePool(agy, new FakeTimeProvider());
 
-        await pool.PromptAsync(ChatId, "hi", CancellationToken.None);
+        await pool.PromptAsync(ChatId, "hi", NoOutput, CancellationToken.None);
         await pool.ResetAsync(ChatId);
-        await pool.PromptAsync(ChatId, "hi", CancellationToken.None);
+        await pool.PromptAsync(ChatId, "hi", NoOutput, CancellationToken.None);
 
         Assert.Multiple(() =>
         {

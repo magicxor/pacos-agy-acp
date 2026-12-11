@@ -248,7 +248,7 @@ public sealed class AcpConnection : IAsyncDisposable
 
         if (!timedOut && AgyErrorNotice.TryExtract(messages) is { } error)
         {
-            throw new AcpException($"agy turn failed: {error}");
+            throw new AgyTurnFailedException($"agy turn failed: {error}");
         }
 
         if (!cancelled && !endedNormally)

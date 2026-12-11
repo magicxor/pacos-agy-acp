@@ -147,7 +147,19 @@ public sealed class AcpSessionPool : IAsyncDisposable
     /// RESOURCE_EXHAUSTED) on the primary model is retried once on the configured
     /// fallback model, which is billed against a separate quota pool.
     /// </summary>
-    public async Task<AcpPromptResult> PromptAsync(long chatId, string promptText, CancellationToken cancellationToken)
+    /// <param name="chatId">The chat whose session takes the prompt.</param>
+    /// <param name="promptText">The prompt.</param>
+    /// <param name="hasProducedOutput">
+    /// Tells whether the turn has left anything deliverable behind, such as output files; only
+    /// the caller knows where the agent puts them. Asked when agy fails a turn: output is then
+    /// delivered as it is, without text, instead of being discarded with the failed turn.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the wait for the reply.</param>
+    public async Task<AcpPromptResult> PromptAsync(
+        long chatId,
+        string promptText,
+        Func<bool> hasProducedOutput,
+        CancellationToken cancellationToken)
     {
         var gate = GetGate(chatId);
         await gate.WaitAsync(cancellationToken);
@@ -158,13 +170,13 @@ public sealed class AcpSessionPool : IAsyncDisposable
             var session = await EnsureSessionAsync(chatId, modelOverride: null, cancellationToken);
             try
             {
-                return await RunPromptAsync(session, promptText, cancellationToken);
+                return await RunPromptAsync(session, promptText, hasProducedOutput, cancellationToken);
             }
             catch (AcpException e) when (_fallbackModel is not null && session.ModelOverride is null && e.IsQuotaError)
             {
                 _logger.LogWarning(e, "agy prompt failed for chat {ChatId}; tearing down session", chatId);
                 await RemoveSessionAsync(chatId);
-                return await PromptWithFallbackModelAsync(chatId, promptText, cancellationToken);
+                return await PromptWithFallbackModelAsync(chatId, promptText, hasProducedOutput, cancellationToken);
             }
             catch (Exception e) when (e is AcpException or AgyTurnTimeoutException)
             {
@@ -185,7 +197,11 @@ public sealed class AcpSessionPool : IAsyncDisposable
     /// context of follow-up turns) until it is next torn down, after which the
     /// chat returns to the primary model.
     /// </summary>
-    private async Task<AcpPromptResult> PromptWithFallbackModelAsync(long chatId, string promptText, CancellationToken cancellationToken)
+    private async Task<AcpPromptResult> PromptWithFallbackModelAsync(
+        long chatId,
+        string promptText,
+        Func<bool> hasProducedOutput,
+        CancellationToken cancellationToken)
     {
         _logger.LogWarning(
             "Quota exhausted for chat {ChatId}; retrying once with fallback model {FallbackModel}",
@@ -195,7 +211,7 @@ public sealed class AcpSessionPool : IAsyncDisposable
         var session = await EnsureSessionAsync(chatId, _fallbackModel, cancellationToken);
         try
         {
-            return await RunPromptAsync(session, promptText, cancellationToken);
+            return await RunPromptAsync(session, promptText, hasProducedOutput, cancellationToken);
         }
         catch (Exception e) when (e is AcpException or AgyTurnTimeoutException)
         {
@@ -212,8 +228,17 @@ public sealed class AcpSessionPool : IAsyncDisposable
     /// surfaced as a non-retryable <see cref="AgyTurnTimeoutException"/> rather than as the plain
     /// <see cref="TimeoutException"/> that session setup uses for its retryable handshake
     /// timeouts.
+    /// <para>
+    /// A turn agy failed after it had produced output is not a failure to the caller: the output
+    /// is worth more than another attempt, which would start over next to it — on the fallback
+    /// model or in a retry. The session stays, like after any other turn that ended early.
+    /// </para>
     /// </summary>
-    private async Task<AcpPromptResult> RunPromptAsync(ChatSession session, string promptText, CancellationToken cancellationToken)
+    private async Task<AcpPromptResult> RunPromptAsync(
+        ChatSession session,
+        string promptText,
+        Func<bool> hasProducedOutput,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -222,6 +247,11 @@ public sealed class AcpSessionPool : IAsyncDisposable
                 promptText,
                 _turnTimeouts,
                 cancellationToken);
+        }
+        catch (AgyTurnFailedException e) when (hasProducedOutput())
+        {
+            _logger.LogWarning(e, "agy failed a turn that had already produced output; delivering the output");
+            return new AcpPromptResult(string.Empty, TimedOut: false);
         }
         catch (TimeoutException e)
         {

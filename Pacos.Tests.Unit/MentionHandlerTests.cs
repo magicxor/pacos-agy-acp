@@ -44,6 +44,21 @@ internal sealed class MentionHandlerTests
     }
 
     [Test]
+    public void BuildChatResponseRetryPolicy_RetriesAFailedTurnFourTimes()
+    {
+        var attempts = 0;
+        var policy = MentionHandler.BuildChatResponseRetryPolicy(NoRetryDelays, (_, _, _) => { });
+
+        Assert.ThrowsAsync<AgyTurnFailedException>(() => policy.ExecuteAsync(() =>
+        {
+            attempts++;
+            throw new AgyTurnFailedException("agy turn failed: model unreachable");
+        }));
+
+        Assert.That(attempts, Is.EqualTo(4));
+    }
+
+    [Test]
     public void BuildChatResponseRetryPolicy_RetriesSessionSetupTimeoutFourTimes()
     {
         var attempts = 0;

@@ -17,8 +17,8 @@ public static class AgyErrorNotice
     private const char LineBreak = '\n';
 
     /// <summary>
-    /// Returns the error text when the turn consists of error notices only, or null for a
-    /// turn that produced anything else. A notice that follows real content is deliberately
+    /// Returns the error text when the turn's text consists of error notices only, or null for
+    /// a turn that said anything else. A notice that follows real content is deliberately
     /// not an error: the reply so far is still worth delivering.
     /// </summary>
     public static string? TryExtract(IEnumerable<string> messages)
