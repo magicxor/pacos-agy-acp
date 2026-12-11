@@ -44,6 +44,21 @@ internal sealed class MentionHandlerTests
     }
 
     [Test]
+    public void BuildChatResponseRetryPolicy_RetriesAFailedTurnFourTimes()
+    {
+        var attempts = 0;
+        var policy = MentionHandler.BuildChatResponseRetryPolicy(NoRetryDelays, (_, _, _) => { });
+
+        Assert.ThrowsAsync<AgyTurnFailedException>(() => policy.ExecuteAsync(() =>
+        {
+            attempts++;
+            throw new AgyTurnFailedException("agy turn failed: model unreachable");
+        }));
+
+        Assert.That(attempts, Is.EqualTo(4));
+    }
+
+    [Test]
     public void BuildChatResponseRetryPolicy_RetriesSessionSetupTimeoutFourTimes()
     {
         var attempts = 0;
@@ -52,10 +67,29 @@ internal sealed class MentionHandlerTests
         Assert.ThrowsAsync<TimeoutException>(() => policy.ExecuteAsync(() =>
         {
             attempts++;
-            throw new TimeoutException("agy-acp 'session/new' request timed out after 120s");
+            throw new TimeoutException("agy 'session/new' request timed out after 120s");
         }));
 
         Assert.That(attempts, Is.EqualTo(4));
+    }
+
+    /// <summary>
+    /// A model agy does not offer fails the same way on every attempt, and each attempt
+    /// spawns an agy process just to find that out again.
+    /// </summary>
+    [Test]
+    public void BuildChatResponseRetryPolicy_DoesNotRetryAnUnavailableModel()
+    {
+        var attempts = 0;
+        var policy = MentionHandler.BuildChatResponseRetryPolicy(NoRetryDelays, (_, _, _) => { });
+
+        Assert.ThrowsAsync<AgyModelNotAvailableException>(() => policy.ExecuteAsync(() =>
+        {
+            attempts++;
+            throw new AgyModelNotAvailableException("agy does not offer the model 'x'");
+        }));
+
+        Assert.That(attempts, Is.EqualTo(1));
     }
 
     [Test]

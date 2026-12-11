@@ -1,218 +1,285 @@
 using System.Collections.Concurrent;
-using System.IO.Pipelines;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using CliWrap;
 
 namespace Pacos.Services.Acp;
 
 /// <summary>
-/// A single long-lived <c>agy-acp</c> subprocess driven over line-delimited
-/// JSON-RPC via stdin/stdout. One connection corresponds to exactly one ACP
-/// session (and therefore one agy conversation). The process is kept alive for
-/// the lifetime of the connection and handles one prompt at a time.
+/// The client side of the Agent Client Protocol spoken by <c>agy acp</c>: line-delimited
+/// JSON-RPC over an <see cref="IAcpTransport"/>. One connection corresponds to exactly one ACP
+/// session (and therefore one agy conversation) and handles one prompt at a time.
 /// </summary>
 public sealed class AcpConnection : IAsyncDisposable
 {
+    private const int ProtocolVersion = 1;
     private const string ClientName = "pacos";
-    private const string ClientVersion = "0.1.0";
+    private const string ClientVersion = "0.2.0";
 
-    // stopReason agy-acp reports when it killed agy at the AGY_ACP_TURN_TIMEOUT_SECS deadline.
-    private const string TimeoutStopReason = "timeout";
+    private const string SessionUpdateMethod = "session/update";
+    private const string PermissionRequestMethod = "session/request_permission";
+    private const string EndTurnStopReason = "end_turn";
+    private const string FailedToolCallStatus = "failed";
+    private const int MethodNotFoundCode = -32601;
 
     private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(120);
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly ILogger _logger;
-    private readonly string _command;
-    private readonly IReadOnlyList<string> _args;
-    private readonly string _workingDir;
-    private readonly IReadOnlyDictionary<string, string?> _environment;
+    private readonly IAcpTransport _transport;
+    private readonly TimeProvider _timeProvider;
 
-    private readonly Pipe _stdinPipe = new();
-    private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _pending = new();
-    private readonly StringBuilder _notificationBuffer = new();
-    private readonly Lock _bufferGate = new();
-    private readonly CancellationTokenSource _forcefulCts = new();
+    private readonly Lock _turnGate = new();
 
-    private Task? _runTask;
+    // Set from the moment a prompt is sent until its response is read: agy also pushes updates
+    // between turns (a background task waking the agent), and that text belongs to no reply.
+    private TurnBuffer? _turn;
     private long _nextId;
-    private volatile bool _alive;
 
-    public AcpConnection(
-        ILogger logger,
-        string command,
-        IReadOnlyList<string> args,
-        string workingDir,
-        IReadOnlyDictionary<string, string?> environment)
+    public AcpConnection(ILogger logger, IAcpTransport transport, TimeProvider timeProvider)
     {
         _logger = logger;
-        _command = command;
-        _args = args;
-        _workingDir = workingDir;
-        _environment = environment;
+        _transport = transport;
+        _timeProvider = timeProvider;
     }
 
     /// <summary>
-    /// True while the underlying process is running and able to serve requests.
+    /// True while the underlying agent is running and able to serve requests.
     /// </summary>
-    public bool IsAlive => _alive;
+    public bool IsAlive => _transport.IsAlive;
 
     /// <summary>
-    /// Spawns the process and starts the background stdout reader. Must be called
-    /// exactly once before any request method.
+    /// Starts the agent and the handling of its messages. Must be called exactly once before
+    /// any request method.
     /// </summary>
-    public void Start()
-    {
-        var command = Cli.Wrap(_command)
-            .WithArguments(_args)
-            .WithWorkingDirectory(_workingDir)
-            .WithEnvironmentVariables(_environment)
-            .WithValidation(CommandResultValidation.None)
-            .WithStandardInputPipe(PipeSource.FromStream(_stdinPipe.Reader.AsStream()))
-            .WithStandardOutputPipe(PipeTarget.ToDelegate(OnStdoutLine))
-            .WithStandardErrorPipe(PipeTarget.ToDelegate(OnStderrLine));
-
-        _alive = true;
-        _runTask = RunAsync(command);
-        _logger.LogInformation("Spawned agy-acp process '{Command}' in '{WorkingDir}'", _command, _workingDir);
-    }
+    public void Start() => _transport.Start(OnLineAsync, OnTransportClosed);
 
     /// <summary>
-    /// Performs the ACP <c>initialize</c> handshake.
+    /// Performs the ACP <c>initialize</c> handshake. No client capabilities are advertised, so
+    /// agy reads and writes files itself, under its own permission rules, and never asks the
+    /// client for a terminal.
     /// </summary>
     public async Task InitializeAsync(CancellationToken cancellationToken)
     {
         var parameters = new
         {
-            protocolVersion = 1,
-            clientCapabilities = new { },
+            protocolVersion = ProtocolVersion,
+            clientCapabilities = new
+            {
+                fs = new { readTextFile = false, writeTextFile = false },
+                terminal = false,
+            },
             clientInfo = new { name = ClientName, version = ClientVersion },
         };
 
-        await SendRequestAsync("initialize", parameters, HandshakeTimeout, cancellationToken);
+        var result = await SendRequestAsync("initialize", parameters, cancellationToken);
+
+        var isSupported = result.ValueKind == JsonValueKind.Object
+                          && result.TryGetProperty("protocolVersion", out var version)
+                          && version.ValueKind == JsonValueKind.Number
+                          && version.TryGetInt32(out var agentVersion)
+                          && agentVersion == ProtocolVersion;
+        if (!isSupported)
+        {
+            throw new AcpException($"agy does not speak ACP protocol version {ProtocolVersion}");
+        }
     }
 
     /// <summary>
-    /// Creates a new ACP session and returns its identifier.
+    /// Signs in with one of the methods agy advertises, e.g. <c>gemini-api-key</c>.
     /// </summary>
-    public async Task<string> NewSessionAsync(string cwd, CancellationToken cancellationToken)
+    public async Task AuthenticateAsync(string methodId, CancellationToken cancellationToken)
+    {
+        await SendRequestAsync("authenticate", new { methodId }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Creates a new ACP session rooted at <paramref name="cwd"/>. No MCP servers are passed:
+    /// agy loads them from mcp_config.json (see <see cref="AgyMcpConfigHostedService"/>).
+    /// </summary>
+    public async Task<AcpSessionInfo> NewSessionAsync(string cwd, CancellationToken cancellationToken)
     {
         var result = await SendRequestAsync(
             "session/new",
             new { cwd, mcpServers = Array.Empty<object>() },
-            HandshakeTimeout,
             cancellationToken);
 
-        if (result.ValueKind == JsonValueKind.Object
-            && result.TryGetProperty("sessionId", out var sessionId)
-            && sessionId.ValueKind == JsonValueKind.String
-            && sessionId.GetString() is { Length: > 0 } sessionIdValue)
-        {
-            return sessionIdValue;
-        }
-
-        throw new AcpException("session/new did not return a sessionId");
+        return AcpSessionInfo.Parse(result);
     }
 
     /// <summary>
-    /// Sets a session configuration option, e.g. the model the session runs on.
-    /// agy-acp stores the value in its session state and passes it to every
-    /// subsequent <c>agy</c> invocation (for <c>model</c> as <c>--model</c>).
+    /// Switches the session's execution mode, e.g. to <c>accept-edits</c>.
     /// </summary>
-    public async Task SetConfigOptionAsync(
-        string sessionId,
-        string configId,
-        string value,
-        CancellationToken cancellationToken)
+    public async Task SetModeAsync(string sessionId, string modeId, CancellationToken cancellationToken)
     {
-        await SendRequestAsync(
-            "session/setConfigOption",
-            new { sessionId, configId, value },
-            HandshakeTimeout,
-            cancellationToken);
+        await SendRequestAsync("session/set_mode", new { sessionId, modeId }, cancellationToken);
     }
 
     /// <summary>
-    /// Sends a single user prompt and returns the agent's full text response together with
-    /// whether agy-acp ended the turn at its deadline.
+    /// Sets one of the session's configuration options, e.g. the model it runs on.
+    /// </summary>
+    public async Task SetConfigOptionAsync(string sessionId, string configId, string value, CancellationToken cancellationToken)
+    {
+        await SendRequestAsync("session/set_config_option", new { sessionId, configId, value }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Sends a single user prompt and returns the agent's full text response. A turn still
+    /// running at <see cref="AgyTurnTimeouts.Turn"/> is cancelled and reported as timed out,
+    /// with whatever text it produced; a turn that is not over within
+    /// <see cref="AgyTurnTimeouts.CancelGrace"/> after that raises <see cref="TimeoutException"/>,
+    /// whatever agy is stuck on, so the call never outlasts <see cref="AgyTurnTimeouts.Watchdog"/>.
     /// </summary>
     public async Task<AcpPromptResult> PromptAsync(
         string sessionId,
         string promptText,
-        TimeSpan timeout,
+        AgyTurnTimeouts timeouts,
         CancellationToken cancellationToken)
     {
-        lock (_bufferGate)
-        {
-            _notificationBuffer.Clear();
-        }
-
-        var parameters = new
-        {
-            sessionId,
-            prompt = new[] { new { type = "text", text = promptText } },
-        };
-
-        var result = await SendRequestAsync("session/prompt", parameters, timeout, cancellationToken);
-
-        lock (_bufferGate)
-        {
-            return new AcpPromptResult(_notificationBuffer.ToString(), IsTimeoutStopReason(result));
-        }
-    }
-
-    private static bool IsTimeoutStopReason(JsonElement result)
-    {
-        return result.ValueKind == JsonValueKind.Object
-               && result.TryGetProperty("stopReason", out var stopReason)
-               && stopReason.ValueKind == JsonValueKind.String
-               && stopReason.GetString() == TimeoutStopReason;
-    }
-
-    private async Task<JsonElement> SendRequestAsync(
-        string method,
-        object? parameters,
-        TimeSpan timeout,
-        CancellationToken cancellationToken)
-    {
-        if (!_alive)
-        {
-            throw new AcpException("agy-acp connection is not alive");
-        }
-
         var id = Interlocked.Increment(ref _nextId);
-        var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pending[id] = tcs;
+        var completion = RegisterPending(id);
+
+        var turn = new TurnBuffer(id);
+        lock (_turnGate)
+        {
+            _turn = turn;
+        }
 
         try
         {
-            var request = new JsonRpcRequest
+            var parameters = new
             {
-                Id = id,
-                Method = method,
-                Params = parameters,
+                sessionId,
+                prompt = new[] { new { type = "text", text = promptText } },
             };
+            var prompt = new JsonRpcMessage { Id = id, Method = "session/prompt", Params = parameters };
 
-            await SendLineAsync(request, cancellationToken);
-
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(timeout);
-
-            await using (timeoutCts.Token.Register(() => tcs.TrySetCanceled(CancellationToken.None)))
+            JsonElement result;
+            var cancelled = false;
+            try
             {
-                try
-                {
-                    return await tcs.Task.ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-                {
-                    throw new TimeoutException($"agy-acp '{method}' request timed out after {timeout.TotalSeconds:0}s");
-                }
+                result = await SendAndAwaitAsync(
+                    prompt,
+                    completion.Task,
+                    timeouts.Turn,
+                    $"agy turn exceeded its {timeouts.Turn.TotalSeconds:0}s budget",
+                    cancellationToken);
             }
+            catch (TimeoutException e)
+            {
+                cancelled = true;
+                _logger.LogWarning(e, "Cancelling the agy turn");
+                result = await CancelTurnAsync(sessionId, completion.Task, timeouts.CancelGrace, cancellationToken);
+            }
+
+            return BuildPromptResult(result, cancelled, CaptureMessages(turn));
+        }
+        finally
+        {
+            _pending.TryRemove(id, out _);
+            DetachTurn(id);
+        }
+    }
+
+    /// <summary>
+    /// Asks agy to cancel the turn and waits for it to end. Any outcome short of the grace
+    /// period running out ends the wait, a failure included — agy answering with an error, or
+    /// the cancel not getting through at all: the turn is over either way and must not be
+    /// mistaken for a transient failure the caller would retry.
+    /// </summary>
+    private async Task<JsonElement> CancelTurnAsync(
+        string sessionId,
+        Task<JsonElement> completion,
+        TimeSpan grace,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await SendAndAwaitAsync(
+                new JsonRpcMessage { Method = "session/cancel", Params = new { sessionId } },
+                completion,
+                grace,
+                $"agy did not end the turn within {grace.TotalSeconds:0}s of session/cancel",
+                cancellationToken);
+        }
+        catch (AcpException e)
+        {
+            _logger.LogWarning(e, "agy failed the turn it was asked to cancel");
+            return default;
+        }
+    }
+
+    /// <summary>
+    /// Sends a message and waits for <paramref name="completion"/>, both within
+    /// <paramref name="timeout"/>. The send is under the deadline too: it blocks once agy
+    /// stops reading its input, and an agy that hangs is what the deadlines are for.
+    /// </summary>
+    /// <exception cref="TimeoutException">The deadline passed first.</exception>
+    private async Task<JsonElement> SendAndAwaitAsync(
+        JsonRpcMessage message,
+        Task<JsonElement> completion,
+        TimeSpan timeout,
+        string timeoutMessage,
+        CancellationToken cancellationToken)
+    {
+        using var deadline = new CancellationTokenSource(timeout, _timeProvider);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+
+        try
+        {
+            await SendAsync(message, linked.Token);
+            return await completion.WaitAsync(linked.Token);
+        }
+        catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException(timeoutMessage, e);
+        }
+    }
+
+    private AcpPromptResult BuildPromptResult(JsonElement result, bool cancelled, IReadOnlyList<string> messages)
+    {
+        var stopReason = result.GetStringOrNull("stopReason");
+        var endedNormally = stopReason == EndTurnStopReason;
+
+        // A turn that finished just as the deadline passed is complete, not cut short.
+        var timedOut = cancelled && !endedNormally;
+
+        if (!timedOut && AgyErrorNotice.TryExtract(messages) is { } error)
+        {
+            throw new AgyTurnFailedException($"agy turn failed: {error}");
+        }
+
+        if (!cancelled && !endedNormally)
+        {
+            _logger.LogWarning("agy ended the turn with stop reason '{StopReason}'", stopReason ?? "(none)");
+        }
+
+        return new AcpPromptResult(string.Concat(messages), timedOut);
+    }
+
+    private IReadOnlyList<string> CaptureMessages(TurnBuffer turn)
+    {
+        lock (_turnGate)
+        {
+            return turn.ToMessages();
+        }
+    }
+
+    private async Task<JsonElement> SendRequestAsync(string method, object parameters, CancellationToken cancellationToken)
+    {
+        var id = Interlocked.Increment(ref _nextId);
+        var completion = RegisterPending(id);
+
+        try
+        {
+            return await SendAndAwaitAsync(
+                new JsonRpcMessage { Id = id, Method = method, Params = parameters },
+                completion.Task,
+                HandshakeTimeout,
+                $"agy '{method}' request timed out after {HandshakeTimeout.TotalSeconds:0}s",
+                cancellationToken);
         }
         finally
         {
@@ -220,47 +287,39 @@ public sealed class AcpConnection : IAsyncDisposable
         }
     }
 
-    private async Task SendLineAsync(JsonRpcRequest request, CancellationToken cancellationToken)
+    private TaskCompletionSource<JsonElement> RegisterPending(long id)
     {
-        var json = JsonSerializer.Serialize(request, JsonOptions);
-        var bytes = Encoding.UTF8.GetBytes(json + "\n");
+        var completion = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pending[id] = completion;
+        return completion;
+    }
 
-        await _writeLock.WaitAsync(cancellationToken);
+    private async Task SendAsync(JsonRpcMessage message, CancellationToken cancellationToken)
+    {
+        if (!_transport.IsAlive)
+        {
+            throw new AcpException("agy connection is not alive");
+        }
+
+        var json = JsonSerializer.Serialize(message, JsonOptions);
+
         try
         {
-            await _stdinPipe.Writer.WriteAsync(bytes, cancellationToken);
-            await _stdinPipe.Writer.FlushAsync(cancellationToken);
+            await _transport.SendLineAsync(json, cancellationToken);
         }
-        finally
+        catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException)
         {
-            _writeLock.Release();
+            throw new AcpException("Failed to send a message to agy", e);
         }
 
         _logger.LogTrace("acp_send {Json}", json);
     }
 
-    private async Task RunAsync(Command command)
-    {
-        try
-        {
-            await command.ExecuteAsync(_forcefulCts.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            // Expected when the connection is disposed.
-        }
-        catch (Exception e)
-        {
-            _logger.LogError(e, "agy-acp process terminated unexpectedly");
-        }
-        finally
-        {
-            _alive = false;
-            FailAllPending(new AcpException("agy-acp process exited"));
-        }
-    }
-
-    private void OnStdoutLine(string line)
+    /// <summary>
+    /// Handles one line from agy. It runs on the transport's read loop, so it must never throw:
+    /// an exception here would stop the loop and leave every later message unread.
+    /// </summary>
+    private async Task OnLineAsync(string line, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(line))
         {
@@ -269,189 +328,229 @@ public sealed class AcpConnection : IAsyncDisposable
 
         _logger.LogTrace("acp_recv {Line}", line);
 
-        JsonDocument document;
         try
         {
-            document = JsonDocument.Parse(line);
+            using var document = JsonDocument.Parse(line);
+            await DispatchAsync(document.RootElement, cancellationToken);
         }
         catch (JsonException e)
         {
-            _logger.LogWarning(e, "Failed to parse agy-acp output line: {Line}", line);
+            _logger.LogWarning(e, "Failed to parse agy output line: {Line}", line);
+        }
+        catch (Exception e)
+        {
+            _logger.LogError(e, "Failed to handle agy message: {Line}", line);
+        }
+    }
+
+    private async Task DispatchAsync(JsonElement root, CancellationToken cancellationToken)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
+        {
             return;
         }
 
-        using (document)
+        var hasId = root.TryGetProperty("id", out var id) && id.ValueKind != JsonValueKind.Null;
+
+        if (root.GetStringOrNull("method") is { } method)
         {
-            var root = document.RootElement;
-
-            // Notifications carry a method but no result/error. agy-acp only ever
-            // sends session/update notifications and never calls back to the client.
-            if (root.TryGetProperty("method", out var methodElement)
-                && methodElement.ValueKind == JsonValueKind.String)
+            // A message with a method is a request when it carries an id, and a notification
+            // otherwise. Requests must be answered, or agy waits on them for the rest of the turn.
+            if (hasId)
             {
-                if (methodElement.GetString() == "session/update")
-                {
-                    HandleSessionUpdate(root);
-                }
-
-                return;
+                await AnswerAgentRequestAsync(method, id.Clone(), root, cancellationToken);
+            }
+            else if (method == SessionUpdateMethod)
+            {
+                HandleSessionUpdate(root);
             }
 
-            // Responses are correlated to a pending request by id.
-            if (root.TryGetProperty("id", out var idElement) && idElement.TryGetInt64(out var id)
-                && _pending.TryRemove(id, out var tcs))
+            return;
+        }
+
+        if (hasId
+            && id.ValueKind == JsonValueKind.Number
+            && id.TryGetInt64(out var requestId)
+            && _pending.TryRemove(requestId, out var completion))
+        {
+            // Here, on the read loop, and not where the prompt's caller resumes: by then the
+            // loop may already have read whatever agy sent after the response.
+            DetachTurn(requestId);
+            CompletePending(completion, root);
+        }
+    }
+
+    /// <summary>
+    /// Ends the collecting of agent text for the prompt with this request id, if it is still
+    /// the one in flight.
+    /// </summary>
+    private void DetachTurn(long requestId)
+    {
+        lock (_turnGate)
+        {
+            if (_turn?.RequestId == requestId)
             {
-                CompletePending(tcs, root);
+                _turn = null;
             }
         }
     }
 
-    private static void CompletePending(TaskCompletionSource<JsonElement> tcs, JsonElement root)
+    private async Task AnswerAgentRequestAsync(string method, JsonElement id, JsonElement root, CancellationToken cancellationToken)
     {
-        if (root.TryGetProperty("error", out var errorElement) && errorElement.ValueKind == JsonValueKind.Object)
+        if (method != PermissionRequestMethod)
         {
-            var code = errorElement.TryGetProperty("code", out var codeElement) && codeElement.TryGetInt64(out var c)
-                ? c
-                : 0;
-            var message = errorElement.TryGetProperty("message", out var messageElement)
-                ? messageElement.GetString()
-                : "unknown error";
-            tcs.TrySetException(new AcpException($"agy-acp error {code}: {message}"));
+            _logger.LogWarning("Rejected unsupported agy request '{Method}'", method);
+            await SendAsync(
+                new JsonRpcMessage
+                {
+                    Id = id,
+                    Error = new { code = MethodNotFoundCode, message = $"method not found: {method}" },
+                },
+                cancellationToken);
             return;
         }
 
-        if (root.TryGetProperty("result", out var resultElement))
+        var parameters = root.GetMemberOrNull("params", JsonValueKind.Object) ?? default;
+        var outcome = AcpPermissionResponder.Reject(parameters);
+
+        _logger.LogWarning(
+            "Denied agy permission request: {Request} (outcome: {Outcome})",
+            AcpPermissionResponder.Describe(parameters),
+            outcome.Outcome);
+
+        await SendAsync(new JsonRpcMessage { Id = id, Result = new { outcome } }, cancellationToken);
+    }
+
+    private static void CompletePending(TaskCompletionSource<JsonElement> completion, JsonElement root)
+    {
+        if (root.GetMemberOrNull("error", JsonValueKind.Object) is { } error)
         {
-            tcs.TrySetResult(resultElement.Clone());
+            completion.TrySetException(AcpException.FromJsonRpcError(error));
             return;
         }
 
-        tcs.TrySetResult(default);
+        completion.TrySetResult(root.TryGetProperty("result", out var result) ? result.Clone() : default);
     }
 
     private void HandleSessionUpdate(JsonElement root)
     {
-        if (!root.TryGetProperty("params", out var parameters)
-            || !parameters.TryGetProperty("update", out var update)
-            || !update.TryGetProperty("sessionUpdate", out var sessionUpdate))
+        if (root.GetMemberOrNull("params", JsonValueKind.Object)?.GetMemberOrNull("update", JsonValueKind.Object) is not { } update)
         {
             return;
         }
 
-        switch (sessionUpdate.GetString())
+        switch (update.GetStringOrNull("sessionUpdate"))
         {
             case "agent_message_chunk":
                 AppendMessageChunk(update);
                 break;
             case "tool_call":
-                LogToolCall(update);
+                _logger.LogDebug("agy tool call: {Title}", update.GetStringOrNull("title") ?? "(untitled)");
+                break;
+            case "tool_call_update" when update.GetStringOrNull("status") == FailedToolCallStatus:
+                _logger.LogInformation("agy tool call failed: {Title}", update.GetStringOrNull("title") ?? "(untitled)");
                 break;
         }
     }
 
     private void AppendMessageChunk(JsonElement update)
     {
-        if (!update.TryGetProperty("content", out var content)
-            || !content.TryGetProperty("text", out var textElement)
-            || textElement.ValueKind != JsonValueKind.String)
-        {
-            return;
-        }
-
-        var text = textElement.GetString();
+        var text = update.GetMemberOrNull("content", JsonValueKind.Object)?.GetStringOrNull("text");
         if (string.IsNullOrEmpty(text))
         {
             return;
         }
 
-        lock (_bufferGate)
+        var messageId = update.GetStringOrNull("messageId");
+
+        lock (_turnGate)
         {
-            _notificationBuffer.Append(text);
+            if (_turn is null)
+            {
+                _logger.LogDebug("Dropped {Length} characters of agent text received outside a turn", text.Length);
+                return;
+            }
+
+            _turn.Append(messageId, text);
         }
     }
 
-    private void LogToolCall(JsonElement update)
-    {
-        var title = update.TryGetProperty("title", out var titleElement) && titleElement.ValueKind == JsonValueKind.String
-            ? titleElement.GetString()
-            : null;
-
-        _logger.LogDebug("agy tool call in '{WorkingDir}': {Title}", _workingDir, title ?? "(untitled)");
-    }
-
-    private void OnStderrLine(string line)
-    {
-        if (!string.IsNullOrWhiteSpace(line))
-        {
-            _logger.LogWarning("agy-acp stderr: {Line}", line.TrimEnd());
-        }
-    }
+    private void OnTransportClosed() => FailAllPending(new AcpException("agy process exited"));
 
     private void FailAllPending(Exception exception)
     {
         foreach (var id in _pending.Keys)
         {
-            if (_pending.TryRemove(id, out var tcs))
+            if (_pending.TryRemove(id, out var completion))
             {
-                tcs.TrySetException(exception);
+                completion.TrySetException(exception);
             }
         }
     }
 
     public async ValueTask DisposeAsync()
     {
-        _alive = false;
-
-        try
-        {
-            await _stdinPipe.Writer.CompleteAsync();
-        }
-        catch (Exception e)
-        {
-            _logger.LogDebug(e, "Failed to complete agy-acp stdin pipe");
-        }
-
-        try
-        {
-            await _forcefulCts.CancelAsync();
-        }
-        catch (Exception e)
-        {
-            _logger.LogDebug(e, "Failed to cancel agy-acp process");
-        }
-
-        if (_runTask is not null)
-        {
-            try
-            {
-                await _runTask;
-                _runTask.Dispose();
-            }
-            catch (Exception e)
-            {
-                _logger.LogDebug(e, "agy-acp run task faulted during disposal");
-            }
-        }
-
-        FailAllPending(new AcpException("agy-acp connection disposed"));
-
-        _forcefulCts.Dispose();
-        _writeLock.Dispose();
+        await _transport.DisposeAsync();
+        FailAllPending(new AcpException("agy connection disposed"));
     }
 
-    private sealed class JsonRpcRequest
+    /// <summary>
+    /// The agent text of one turn, kept per message: agy tags every chunk with the id of the
+    /// message it belongs to, and whether a turn failed is decided message by message
+    /// (see <see cref="AgyErrorNotice"/>).
+    /// </summary>
+    private sealed class TurnBuffer
+    {
+        private readonly List<(string? MessageId, StringBuilder Text)> _messages = [];
+
+        public TurnBuffer(long requestId)
+        {
+            RequestId = requestId;
+        }
+
+        /// <summary>
+        /// The id of the <c>session/prompt</c> request whose reply this is.
+        /// </summary>
+        public long RequestId { get; }
+
+        public void Append(string? messageId, string text)
+        {
+            if (_messages.Count > 0 && _messages[^1].MessageId == messageId)
+            {
+                _messages[^1].Text.Append(text);
+                return;
+            }
+
+            _messages.Add((messageId, new StringBuilder(text)));
+        }
+
+        public IReadOnlyList<string> ToMessages() => [.. _messages.Select(static message => message.Text.ToString())];
+    }
+
+    private sealed class JsonRpcMessage
     {
         [JsonPropertyName("jsonrpc")]
         public string JsonRpc => "2.0";
 
+        // A number for requests Pacos sends; the id of an agy request is echoed back verbatim.
         [JsonPropertyName("id")]
-        public long Id { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public object? Id { get; init; }
 
         [JsonPropertyName("method")]
-        public string Method { get; init; } = string.Empty;
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Method { get; init; }
 
         [JsonPropertyName("params")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public object? Params { get; init; }
+
+        [JsonPropertyName("result")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public object? Result { get; init; }
+
+        [JsonPropertyName("error")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public object? Error { get; init; }
     }
 }
