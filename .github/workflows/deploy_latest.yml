@@ -65,6 +65,8 @@ jobs:
             set -e
             export PACOS_IMAGE='${{ vars.DOCKER_REGISTRY }}/${{ vars.DOCKER_IMAGE }}:${{ inputs.tag }}'
             export CONTAINER_NAME='${{ inputs.container_name }}'
+            # Do not rename: this volume holds agy's sign-in, and a volume under a new name
+            # starts out empty - i.e. signed out.
             export AGY_VOLUME_NAME='pacos_agy_acp_${{ inputs.environment }}'
             export PACOS__TELEGRAMBOTAPIKEY='${{ secrets.PACOS__TELEGRAMBOTAPIKEY }}'
             export PACOS__ALLOWEDCHATIDS__0='${{ vars.PACOS__ALLOWEDCHATIDS__0 }}'

@@ -8,7 +8,7 @@ using Pacos.Services.ImageConversion;
 namespace Pacos.Services.GenerativeAi;
 
 /// <summary>
-/// Application-level facade over the agy-acp session pool. It builds the textual
+/// Application-level facade over the agy session pool. It builds the textual
 /// prompt (persona lives in a per-chat steering file, tool instructions in per-chat
 /// agent skills — see <see cref="ChatWorkspaceProvisioner"/>), shuttles attached files
 /// through a per-turn scratch directory, and returns the agent's reply together

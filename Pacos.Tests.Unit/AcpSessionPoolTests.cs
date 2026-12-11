@@ -8,6 +8,8 @@ internal sealed class AcpSessionPoolTests
 {
     private static readonly DateTimeOffset Now = new(2026, 7, 24, 12, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromHours(3);
+    private static readonly string[] DefaultArguments = ["acp", "--disable-telemetry"];
+    private static readonly string[] ArgumentsWithLogFile = ["acp", "--disable-telemetry", "--log-file", "/tmp/acp.log"];
 
     [Test]
     public void IsIdleTimeoutExpired_ReturnsFalse_WhenNoPreviousActivity()
@@ -48,29 +50,37 @@ internal sealed class AcpSessionPoolTests
     }
 
     [Test]
-    public void BuildEnvironment_PassesTheTurnBudgetToTheAdapterAndABackstopToAgy()
+    public void BuildArguments_RunsTheAcpServerWithTelemetryOff()
     {
-        var options = CreateOptions();
-        options.PromptTimeoutSeconds = 300;
-
-        var environment = AcpSessionPool.BuildEnvironment(options, -100111, []);
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(environment[AcpSessionPool.TurnTimeoutEnvironmentVariable], Is.EqualTo("300"));
-            Assert.That(environment["AGY_EXTRA_ARGS"], Is.EqualTo("--print-timeout 315s"));
-        });
+        Assert.That(AcpSessionPool.BuildArguments(CreateOptions()), Is.EqualTo(DefaultArguments));
     }
 
     [Test]
-    public void BuildEnvironment_AppendsAgyExtraArgsAfterTheBackstop()
+    public void BuildArguments_AppendsTheConfiguredFlagsAfterItsOwn()
     {
         var options = CreateOptions();
-        options.AgyExtraArgs = "--model 'Gemini 3.5 Flash (High)'";
+        options.AgyAcpArgs = ["--log-file", "/tmp/acp.log"];
+
+        Assert.That(AcpSessionPool.BuildArguments(options), Is.EqualTo(ArgumentsWithLogFile));
+    }
+
+    [Test]
+    public void BuildEnvironment_InjectsOnlyTheChatId_WithoutAnApiKey()
+    {
+        var environment = AcpSessionPool.BuildEnvironment(CreateOptions(), -100111, []);
+
+        Assert.That(environment.Keys, Is.EqualTo(new[] { AcpSessionPool.TelegramChatIdEnvironmentVariable }));
+    }
+
+    [Test]
+    public void BuildEnvironment_PassesTheGeminiApiKey()
+    {
+        var options = CreateOptions();
+        options.GeminiApiKey = "test-key";
 
         var environment = AcpSessionPool.BuildEnvironment(options, -100111, []);
 
-        Assert.That(environment["AGY_EXTRA_ARGS"], Is.EqualTo("--print-timeout 315s --model 'Gemini 3.5 Flash (High)'"));
+        Assert.That(environment["GEMINI_API_KEY"], Is.EqualTo("test-key"));
     }
 
     [Test]
@@ -128,6 +138,6 @@ internal sealed class AcpSessionPoolTests
     {
         TelegramBotApiKey = "123456:test-token",
         AllowedChatIds = [-100111],
-        ChatModel = "Gemini 3.5 Flash (High)",
+        ChatModel = "Gemini 4 Hydrogen (High)",
     };
 }

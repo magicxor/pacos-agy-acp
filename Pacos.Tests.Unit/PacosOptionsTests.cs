@@ -8,24 +8,17 @@ namespace Pacos.Tests.Unit;
 [Parallelizable(scope: ParallelScope.All)]
 internal sealed class PacosOptionsTests
 {
-    [TestCase(null)]
-    [TestCase("")]
-    [TestCase("--model 'Gemini 3.5 Flash (High)'")]
-    public void AgyExtraArgs_WithoutPrintTimeout_IsValid(string? agyExtraArgs)
+    [Test]
+    public void AgyAcp_ByDefault_RunsAgyWithoutExtraFlags()
     {
-        Assert.That(Validate(agyExtraArgs), Is.Empty);
-    }
+        var options = CreateOptions();
 
-    [TestCase("--print-timeout 60s")]
-    [TestCase("--print-timeout=60s")]
-    [TestCase("--model x\n--print-timeout 60s")]
-    public void AgyExtraArgs_WithPrintTimeout_IsRejected(string agyExtraArgs)
-    {
-        var results = Validate(agyExtraArgs);
-
-        Assert.That(
-            results.SelectMany(static result => result.MemberNames),
-            Does.Contain(nameof(PacosOptions.AgyExtraArgs)));
+        Assert.Multiple(() =>
+        {
+            Assert.That(options.AgyAcpCommand, Is.EqualTo("agy"));
+            Assert.That(options.AgyAcpArgs, Is.Empty);
+            Assert.That(Validate(options), Is.Empty);
+        });
     }
 
     [TestCase(null)]
@@ -94,15 +87,8 @@ internal sealed class PacosOptionsTests
     {
         TelegramBotApiKey = "123456:test-token",
         AllowedChatIds = [-100111],
-        ChatModel = "Gemini 3.5 Flash (High)",
+        ChatModel = "Gemini 4 Hydrogen (High)",
     };
-
-    private static List<ValidationResult> Validate(string? agyExtraArgs)
-    {
-        var options = CreateOptions();
-        options.AgyExtraArgs = agyExtraArgs;
-        return Validate(options);
-    }
 
     private static List<ValidationResult> Validate(PacosOptions options)
     {

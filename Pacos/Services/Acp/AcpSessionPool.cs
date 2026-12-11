@@ -6,15 +6,16 @@ using Pacos.Models.Options;
 namespace Pacos.Services.Acp;
 
 /// <summary>
-/// Owns one long-lived <see cref="AcpConnection"/> (and therefore one agy
-/// conversation) per Telegram chat. agy-acp handles a single prompt at a time
-/// per process, so each chat is served by its own dedicated process whose
-/// working directory is unique to that chat.
+/// Owns one long-lived <c>agy acp</c> process — one <see cref="AcpConnection"/>, one ACP
+/// session, one agy conversation — per Telegram chat. A process per chat, rather than one
+/// process serving every chat's session, is what gives each chat its own environment
+/// (see <see cref="TelegramChatIdEnvironmentVariable"/>) and keeps one chat's hung or crashed
+/// agent from taking the others down.
 /// </summary>
 public sealed class AcpSessionPool : IAsyncDisposable
 {
     /// <summary>
-    /// Carries the Telegram chat id into the chat's agy-acp process and, by inheritance,
+    /// Carries the Telegram chat id into the chat's agy process and, by inheritance,
     /// into every MCP server agy spawns for it (verified: agy passes its own environment
     /// on to stdio MCP servers, merged with the per-server <c>env</c> block of
     /// mcp_config.json, which takes precedence). That is the only channel by which a
@@ -26,39 +27,73 @@ public sealed class AcpSessionPool : IAsyncDisposable
     /// </summary>
     public const string TelegramChatIdEnvironmentVariable = "TELEGRAM_CHAT_ID";
 
-    /// <summary>
-    /// Per-turn deadline enforced by agy-acp itself (see <see cref="AgyTurnTimeouts.Turn"/>).
-    /// </summary>
-    public const string TurnTimeoutEnvironmentVariable = "AGY_ACP_TURN_TIMEOUT_SECS";
+    private const string AcpSubcommand = "acp";
+
+    // The only way left to switch telemetry off from here: agy no longer reads
+    // enableTelemetry from settings.json, where the policy used to set it.
+    private const string DisableTelemetryFlag = "--disable-telemetry";
+
+    private static readonly TimeSpan IdleSweepInterval = TimeSpan.FromMinutes(1);
 
     private readonly ILogger<AcpSessionPool> _logger;
     private readonly TimeProvider _timeProvider;
     private readonly string _command;
     private readonly IReadOnlyList<string> _args;
     private readonly string _root;
-    private readonly TimeSpan _promptTimeout;
+    private readonly AgyTurnTimeouts _turnTimeouts;
     private readonly TimeSpan _idleTimeout;
     private readonly PacosOptions _options;
     private readonly string? _fallbackModel;
+    private readonly Func<string, IReadOnlyDictionary<string, string?>, IAcpTransport> _transportFactory;
+    private readonly ITimer? _idleSweepTimer;
 
     private readonly ConcurrentDictionary<long, ChatSession> _sessions = new();
     private readonly ConcurrentDictionary<long, SemaphoreSlim> _locks = new();
     private readonly ConcurrentDictionary<long, DateTimeOffset> _lastPromptAt = new();
 
+    private Task _idleSweep = Task.CompletedTask;
+    private int _idleSweepRunning;
+
     public AcpSessionPool(ILogger<AcpSessionPool> logger, IOptions<PacosOptions> options, TimeProvider timeProvider)
+        : this(logger, options, timeProvider, transportFactory: null)
+    {
+    }
+
+    /// <summary>
+    /// <paramref name="transportFactory"/> (working directory, environment) lets tests put a
+    /// scripted transport in place of the agy process.
+    /// </summary>
+    internal AcpSessionPool(
+        ILogger<AcpSessionPool> logger,
+        IOptions<PacosOptions> options,
+        TimeProvider timeProvider,
+        Func<string, IReadOnlyDictionary<string, string?>, IAcpTransport>? transportFactory)
     {
         _logger = logger;
         _timeProvider = timeProvider;
+        _transportFactory = transportFactory ?? CreateProcessTransport;
 
         var value = options.Value;
         _command = value.AgyAcpCommand;
-        _args = value.AgyAcpArgs;
-        _promptTimeout = AgyTurnTimeouts.FromBudget(value.PromptTimeoutSeconds).Watchdog;
+        _args = BuildArguments(value);
+        _turnTimeouts = AgyTurnTimeouts.FromBudget(value.PromptTimeoutSeconds);
         _idleTimeout = TimeSpan.FromMinutes(value.SessionIdleTimeoutMinutes);
         _root = ResolveRoot(value);
         _options = value;
         _fallbackModel = ResolveFallbackModel(value);
+
+        if (_idleTimeout > TimeSpan.Zero)
+        {
+            _idleSweepTimer = timeProvider.CreateTimer(OnIdleSweepTick, state: null, IdleSweepInterval, IdleSweepInterval);
+        }
     }
+
+    /// <summary>
+    /// The command line of a chat's agy process: the <c>acp</c> subcommand, the flags Pacos
+    /// always passes, then <see cref="PacosOptions.AgyAcpArgs"/>.
+    /// </summary>
+    public static IReadOnlyList<string> BuildArguments(PacosOptions options)
+        => [AcpSubcommand, DisableTelemetryFlag, .. options.AgyAcpArgs];
 
     /// <summary>
     /// A fallback equal to the primary model would only repeat the same doomed
@@ -107,14 +142,14 @@ public sealed class AcpSessionPool : IAsyncDisposable
 
     /// <summary>
     /// Sends a prompt for the given chat, creating or reusing its dedicated
-    /// agy-acp session. On a turn timeout or protocol error the session is torn down so
+    /// agy session. On a turn timeout or protocol error the session is torn down so
     /// the next prompt starts a fresh process. A quota failure (HTTP 429 /
     /// RESOURCE_EXHAUSTED) on the primary model is retried once on the configured
     /// fallback model, which is billed against a separate quota pool.
     /// </summary>
     public async Task<AcpPromptResult> PromptAsync(long chatId, string promptText, CancellationToken cancellationToken)
     {
-        var gate = _locks.GetOrAdd(chatId, _ => new SemaphoreSlim(1, 1));
+        var gate = GetGate(chatId);
         await gate.WaitAsync(cancellationToken);
         try
         {
@@ -127,13 +162,13 @@ public sealed class AcpSessionPool : IAsyncDisposable
             }
             catch (AcpException e) when (_fallbackModel is not null && session.ModelOverride is null && e.IsQuotaError)
             {
-                _logger.LogWarning(e, "agy-acp prompt failed for chat {ChatId}; tearing down session", chatId);
+                _logger.LogWarning(e, "agy prompt failed for chat {ChatId}; tearing down session", chatId);
                 await RemoveSessionAsync(chatId);
                 return await PromptWithFallbackModelAsync(chatId, promptText, cancellationToken);
             }
             catch (Exception e) when (e is AcpException or AgyTurnTimeoutException)
             {
-                _logger.LogWarning(e, "agy-acp prompt failed for chat {ChatId}; tearing down session", chatId);
+                _logger.LogWarning(e, "agy prompt failed for chat {ChatId}; tearing down session", chatId);
                 await RemoveSessionAsync(chatId);
                 throw;
             }
@@ -171,10 +206,10 @@ public sealed class AcpSessionPool : IAsyncDisposable
     }
 
     /// <summary>
-    /// Runs one turn. agy-acp ends an over-budget turn itself and reports it through
-    /// <see cref="AcpPromptResult.TimedOut"/>, so reaching the Pacos watchdog means agy-acp
-    /// stopped responding mid-turn. That still consumed the whole budget, so it is surfaced as
-    /// a non-retryable <see cref="AgyTurnTimeoutException"/> rather than as the plain
+    /// Runs one turn. The connection cancels an over-budget turn itself and reports it through
+    /// <see cref="AcpPromptResult.TimedOut"/>, so a <see cref="TimeoutException"/> from it means
+    /// agy did not even end the cancelled turn. That still consumed the whole budget, so it is
+    /// surfaced as a non-retryable <see cref="AgyTurnTimeoutException"/> rather than as the plain
     /// <see cref="TimeoutException"/> that session setup uses for its retryable handshake
     /// timeouts.
     /// </summary>
@@ -185,7 +220,7 @@ public sealed class AcpSessionPool : IAsyncDisposable
             return await session.Connection.PromptAsync(
                 session.SessionId,
                 promptText,
-                _promptTimeout,
+                _turnTimeouts,
                 cancellationToken);
         }
         catch (TimeoutException e)
@@ -199,7 +234,8 @@ public sealed class AcpSessionPool : IAsyncDisposable
     /// timeout, so the next prompt starts a fresh conversation (exactly as the
     /// reset command would) instead of resuming — and paying the tokens for — a
     /// long-stale context. Also stamps the chat's last-prompt time. Must be
-    /// called while holding the chat's gate.
+    /// called while holding the chat's gate. The idle sweep normally gets there first;
+    /// this covers the time between two of its runs.
     /// </summary>
     private async Task ResetSessionIfIdleAsync(long chatId)
     {
@@ -232,13 +268,82 @@ public sealed class AcpSessionPool : IAsyncDisposable
                && now - lastActivityAt.Value > idleTimeout;
     }
 
+    private void OnIdleSweepTick(object? state)
+    {
+        if (Interlocked.CompareExchange(ref _idleSweepRunning, 1, 0) != 0)
+        {
+            return;
+        }
+
+        _idleSweep = SweepIdleSessionsAsync();
+    }
+
     /// <summary>
-    /// Tears down the agy-acp session for a chat so the next prompt begins a new
+    /// Disposes the sessions of chats that have gone idle. An idle session is no longer just
+    /// bookkeeping: it is a running agy process with every stdio MCP server it started, held
+    /// until the chat's next prompt — which for a chat that has fallen silent may never come.
+    /// </summary>
+    private async Task SweepIdleSessionsAsync()
+    {
+        try
+        {
+            foreach (var chatId in _sessions.Keys)
+            {
+                await RemoveSessionIfIdleAsync(chatId);
+            }
+        }
+        catch (Exception e)
+        {
+            _logger.LogError(e, "Idle session sweep failed");
+        }
+        finally
+        {
+            Volatile.Write(ref _idleSweepRunning, 0);
+        }
+    }
+
+    private async Task RemoveSessionIfIdleAsync(long chatId)
+    {
+        if (!IsIdle(chatId))
+        {
+            return;
+        }
+
+        // A chat in the middle of a prompt holds its gate and is not idle, whatever its
+        // timestamp says, so the sweep never waits for one.
+        var gate = GetGate(chatId);
+        if (!await gate.WaitAsync(TimeSpan.Zero))
+        {
+            return;
+        }
+
+        try
+        {
+            if (IsIdle(chatId))
+            {
+                _logger.LogInformation("Chat {ChatId} has gone idle (timeout {IdleTimeout}); disposing its session", chatId, _idleTimeout);
+                await RemoveSessionAsync(chatId);
+            }
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private bool IsIdle(long chatId)
+    {
+        DateTimeOffset? lastPromptAt = _lastPromptAt.TryGetValue(chatId, out var last) ? last : null;
+        return IsIdleTimeoutExpired(lastPromptAt, _timeProvider.GetUtcNow(), _idleTimeout);
+    }
+
+    /// <summary>
+    /// Tears down the agy session for a chat so the next prompt begins a new
     /// conversation with no memory of prior turns.
     /// </summary>
     public async Task ResetAsync(long chatId)
     {
-        var gate = _locks.GetOrAdd(chatId, _ => new SemaphoreSlim(1, 1));
+        var gate = GetGate(chatId);
         await gate.WaitAsync();
         try
         {
@@ -249,6 +354,8 @@ public sealed class AcpSessionPool : IAsyncDisposable
             gate.Release();
         }
     }
+
+    private SemaphoreSlim GetGate(long chatId) => _locks.GetOrAdd(chatId, _ => new SemaphoreSlim(1, 1));
 
     /// <summary>
     /// Returns the chat's live session or creates a new one. The model override
@@ -275,26 +382,28 @@ public sealed class AcpSessionPool : IAsyncDisposable
             _options,
             chatId,
             Environment.GetEnvironmentVariables().Keys.OfType<string>());
+        var model = modelOverride ?? _options.ChatModel;
 
-        var connection = new AcpConnection(_logger, _command, _args, workingDir, environment);
+        // The connection owns the transport and disposes it with itself.
+        var connection = new AcpConnection(_logger, _transportFactory(workingDir, environment), _timeProvider);
         try
         {
             connection.Start();
             await connection.InitializeAsync(cancellationToken);
-            var sessionId = await connection.NewSessionAsync(workingDir, cancellationToken);
+            var sessionInfo = await AcpSessionSetup.OpenAsync(
+                connection,
+                workingDir,
+                model,
+                canAuthenticateWithGeminiApiKey: !string.IsNullOrWhiteSpace(_options.GeminiApiKey),
+                cancellationToken);
 
-            if (modelOverride is not null)
-            {
-                await connection.SetConfigOptionAsync(sessionId, "model", modelOverride, cancellationToken);
-            }
-
-            var session = new ChatSession(connection, sessionId, modelOverride);
+            var session = new ChatSession(connection, sessionInfo.SessionId, modelOverride);
             _sessions[chatId] = session;
             _logger.LogInformation(
-                "Created agy-acp session {SessionId} for chat {ChatId} (model: {Model})",
-                sessionId,
+                "Created agy session {SessionId} for chat {ChatId} (model: {Model})",
+                sessionInfo.SessionId,
                 chatId,
-                modelOverride ?? "default");
+                model);
             return session;
         }
         catch
@@ -304,17 +413,20 @@ public sealed class AcpSessionPool : IAsyncDisposable
         }
     }
 
+    private AcpProcessTransport CreateProcessTransport(string workingDir, IReadOnlyDictionary<string, string?> environment)
+        => new(_logger, _command, _args, workingDir, environment, _timeProvider);
+
     private async Task RemoveSessionAsync(long chatId)
     {
         if (_sessions.TryRemove(chatId, out var session))
         {
             await session.Connection.DisposeAsync();
-            _logger.LogInformation("Disposed agy-acp session for chat {ChatId}", chatId);
+            _logger.LogInformation("Disposed agy session for chat {ChatId}", chatId);
         }
     }
 
     /// <summary>
-    /// Builds the environment for one chat's agy-acp process. CliWrap layers the result on
+    /// Builds the environment for one chat's agy process. CliWrap layers the result on
     /// top of the inherited environment (null removes a variable): the bot's own
     /// configuration is stripped so secrets such as the Telegram token can never reach the
     /// spawned agent, then only what agy legitimately needs is injected. The injections come
@@ -347,28 +459,21 @@ public sealed class AcpSessionPool : IAsyncDisposable
 
         environment[TelegramChatIdEnvironmentVariable] = chatId.ToString(CultureInfo.InvariantCulture);
 
-        // The adapter enforces the turn budget itself; agy's --print-timeout is only the
-        // backstop beyond it (see AgyTurnTimeouts). PacosOptions validation rejects a
-        // --print-timeout in AgyExtraArgs, so these deadlines cannot be reordered.
-        var timeouts = AgyTurnTimeouts.FromBudget(options.PromptTimeoutSeconds);
-        environment[TurnTimeoutEnvironmentVariable] = ToWholeSeconds(timeouts.Turn);
-
-        var extraArgs = $"--print-timeout {ToWholeSeconds(timeouts.CliBackstop)}s";
-        if (!string.IsNullOrWhiteSpace(options.AgyExtraArgs))
-        {
-            extraArgs = $"{extraArgs} {options.AgyExtraArgs}";
-        }
-
-        environment["AGY_EXTRA_ARGS"] = extraArgs;
-
         return environment;
     }
 
-    private static string ToWholeSeconds(TimeSpan value)
-        => ((long)value.TotalSeconds).ToString(CultureInfo.InvariantCulture);
-
     public async ValueTask DisposeAsync()
     {
+        if (_idleSweepTimer is not null)
+        {
+            await _idleSweepTimer.DisposeAsync();
+        }
+
+        // The timer only starts sweeps; one may still be running, and it uses the gates
+        // disposed below.
+        await _idleSweep;
+        _idleSweep.Dispose();
+
         foreach (var chatId in _sessions.Keys.ToArray())
         {
             await RemoveSessionAsync(chatId);
