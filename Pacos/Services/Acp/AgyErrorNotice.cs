@@ -10,8 +10,11 @@ namespace Pacos.Services.Acp;
 /// </summary>
 public static class AgyErrorNotice
 {
-    private const char Marker = '⚠';
-    private const char EmojiVariationSelector = '️';
+    // A notice as agy writes it: a warning sign and one line of text, on a line of its own.
+    // The line breaks around it are what tells it from a reply the model itself opened with
+    // a warning sign, which must be delivered like any other.
+    private const string Prefix = "\n⚠ ";
+    private const char LineBreak = '\n';
 
     /// <summary>
     /// Returns the error text when the turn consists of error notices only, or null for a
@@ -24,22 +27,38 @@ public static class AgyErrorNotice
 
         foreach (var message in messages)
         {
-            var text = message.Trim();
-            if (text.Length == 0)
+            if (string.IsNullOrWhiteSpace(message))
             {
                 continue;
             }
 
-            if (text[0] != Marker)
+            if (ParseNotice(message) is not { } notice)
             {
                 return null;
             }
 
-            notices.Add(text.TrimStart(Marker, EmojiVariationSelector).Trim());
+            notices.Add(notice);
         }
 
         return notices.Count == 0
             ? null
             : string.Join(' ', notices);
+    }
+
+    /// <summary>
+    /// Returns the text of a message that is exactly one notice, or null for any other message.
+    /// </summary>
+    private static string? ParseNotice(string message)
+    {
+        if (!message.StartsWith(Prefix, StringComparison.Ordinal) || message[^1] != LineBreak)
+        {
+            return null;
+        }
+
+        var text = message[Prefix.Length..^1];
+
+        return string.IsNullOrWhiteSpace(text) || text.Contains(LineBreak, StringComparison.Ordinal)
+            ? null
+            : text.Trim();
     }
 }

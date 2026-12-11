@@ -26,8 +26,8 @@ RUN apt-get update \
 # `agy acp` process - the CLI's built-in ACP server - per chat, so agy must be on PATH.
 # On every AGY_VERSION bump re-check the one thing Pacos reads from agy that the protocol does
 # not specify: how a failed turn (quota, model unreachable) is reported. 1.5.28 ends such a turn
-# normally and sends the error as an agent message starting with a warning sign - see
-# AgyErrorNotice, and its tests, which pin a captured sample.
+# normally and sends the error as an agent message: a warning sign and one line of text, on a
+# line of its own - see AgyErrorNotice, and its tests, which pin a captured sample.
 ARG AGY_VERSION=1.5.28
 RUN ARCH=$(dpkg --print-architecture) && \
     case "$ARCH" in \

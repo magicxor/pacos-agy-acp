@@ -215,6 +215,23 @@ internal sealed class AcpConnectionTests
         });
     }
 
+    /// <summary>
+    /// A warning the model wrote is a reply like any other: treated as a failed turn it would
+    /// cost the chat its session and be retried instead of delivered.
+    /// </summary>
+    [Test]
+    public async Task PromptAsync_ReturnsAReplyThatOpensWithAWarningSign()
+    {
+        await using var transport = new ScriptedAcpTransport(static request => AcpWire.MethodOf(request) == Prompt
+            ? [AcpWire.MessageChunk("⚠ Не запускайте "), AcpWire.MessageChunk("эту команду: она удалит данные."), AcpWire.Result(request, EndTurn)]
+            : []);
+        await using var connection = Connect(transport);
+
+        var result = await connection.PromptAsync(AcpWire.SessionId, "hi", Timeouts, CancellationToken.None);
+
+        Assert.That(result.Text, Is.EqualTo("⚠ Не запускайте эту команду: она удалит данные."));
+    }
+
     [Test]
     public async Task PromptAsync_KeepsAReplyThatEndsWithAnErrorNotice()
     {

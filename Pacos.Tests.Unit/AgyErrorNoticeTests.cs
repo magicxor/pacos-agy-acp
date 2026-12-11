@@ -20,10 +20,14 @@ internal sealed class AgyErrorNoticeTests
             Is.EqualTo("Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 40h47m29s."));
     }
 
-    [Test]
-    public void TryExtract_YieldsAMessageRecognizedAsAQuotaError()
+    /// <summary>
+    /// Both quota pools agy 1.5.28 reports: the account's own, and the one of third-party models.
+    /// </summary>
+    [TestCase(CapturedQuotaNotice)]
+    [TestCase("\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 148h3m25s.\n")]
+    public void TryExtract_YieldsAMessageRecognizedAsAQuotaError(string notice)
     {
-        var error = AgyErrorNotice.TryExtract([CapturedQuotaNotice]);
+        var error = AgyErrorNotice.TryExtract([notice]);
 
         Assert.That(new AcpException($"agy turn failed: {error}").IsQuotaError, Is.True);
     }
@@ -31,9 +35,31 @@ internal sealed class AgyErrorNoticeTests
     [Test]
     public void TryExtract_JoinsSeveralNotices_AndSkipsBlankMessages()
     {
-        var error = AgyErrorNotice.TryExtract(["  \n", "⚠ model unreachable", "\n\n", "⚠️ Individual quota reached."]);
+        var error = AgyErrorNotice.TryExtract(["  \n", "\n⚠ model unreachable\n", "\n\n", "\n⚠ Individual quota reached.\n"]);
 
         Assert.That(error, Is.EqualTo("model unreachable Individual quota reached."));
+    }
+
+    /// <summary>
+    /// A model may open its own reply with a warning sign. Only agy's notice has the shape of
+    /// the captured one: a single line with a line break on either side.
+    /// </summary>
+    [TestCase("⚠ Не запускайте эту команду: она удалит данные.")]
+    [TestCase("⚠ Не запускайте эту команду: она удалит данные.\n")]
+    [TestCase("\n⚠ Не запускайте эту команду: она удалит данные.")]
+    [TestCase("\n⚠ Осторожно.\nЭта команда удалит данные.\n")]
+    [TestCase("⚠\uFE0F Внимание: сервер перезагружается.")]
+    [TestCase("\n⚠\n")]
+    [TestCase("\n⚠ \n")]
+    public void TryExtract_ReturnsNull_ForAReplyThatOpensWithAWarningSign(string reply)
+    {
+        Assert.That(AgyErrorNotice.TryExtract([reply]), Is.Null);
+    }
+
+    [Test]
+    public void TryExtract_ReturnsNull_WhenAWarningReplyFollowsANotice()
+    {
+        Assert.That(AgyErrorNotice.TryExtract([CapturedQuotaNotice, "⚠ Не запускайте эту команду."]), Is.Null);
     }
 
     [Test]
