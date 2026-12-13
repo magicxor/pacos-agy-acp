@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
+using Pacos.Constants;
 using Pacos.Models.Options;
 using Pacos.Services.Acp;
 
@@ -110,6 +111,148 @@ internal sealed class AcpSessionPoolSessionTests
             Assert.That(agy.Processes, Has.Count.EqualTo(1));
             Assert.That(agy.Processes[0].IsAlive, Is.True);
             Assert.That(ModelsSelectedBy(agy.Processes[0]), Is.EqualTo(new[] { ChatModel }));
+        });
+    }
+
+    /// <summary>
+    /// agy ends a turn on a permission request Pacos refused before the agent can say anything
+    /// about it. The pool tells the agent what happened, and the reply is both parts.
+    /// </summary>
+    [Test]
+    public async Task PromptAsync_ContinuesATurnAgyEndedOnARefusedPermissionRequest()
+    {
+        var permissionRequest = AcpWire.ReadCapture("permission_request.json");
+        var agy = new ScriptedAgy((_, request) => PromptTextOf(request) == Const.RefusedActionContinuationPrompt
+            ? Reply(request, "Этот файл мне читать нельзя.")
+            : [AcpWire.MessageChunk("Сейчас посмотрю."), permissionRequest, AcpWire.Result(request, EndTurn)]);
+        await using var pool = CreatePool(agy, new FakeTimeProvider());
+
+        var result = await pool.PromptAsync(ChatId, "что в win.ini?", NoOutput, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Text, Is.EqualTo("Сейчас посмотрю.\n\nЭтот файл мне читать нельзя."));
+            Assert.That(result.EndedOnRefusal, Is.False);
+            Assert.That(PromptsSentTo(agy.Processes[0]), Is.EqualTo(new[] { "что в win.ini?", Const.RefusedActionContinuationPrompt }));
+        });
+    }
+
+    /// <summary>
+    /// The agent may answer a continuation with another action that is refused. The pool does
+    /// not keep asking: the turn is over after two continuations, with whatever it produced.
+    /// </summary>
+    [Test]
+    public async Task PromptAsync_StopsContinuing_WhenAgyKeepsEndingTheTurnOnRefusals()
+    {
+        var permissionRequest = AcpWire.ReadCapture("permission_request.json");
+        var agy = new ScriptedAgy((_, request) => [permissionRequest, AcpWire.Result(request, EndTurn)]);
+        await using var pool = CreatePool(agy, new FakeTimeProvider());
+
+        var result = await pool.PromptAsync(ChatId, "hi", NoOutput, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Text, Is.Empty);
+            Assert.That(result.EndedOnRefusal, Is.True);
+            Assert.That(PromptsSentTo(agy.Processes[0]), Has.Length.EqualTo(3));
+            Assert.That(agy.Processes[0].IsAlive, Is.True);
+        });
+    }
+
+    /// <summary>
+    /// A continuation the agent answers with nothing leaves the turn ended on the refusal: it
+    /// is continued again, and still counts as refused when the continuations run out.
+    /// </summary>
+    [Test]
+    public async Task PromptAsync_ContinuesAgain_WhenTheAgentAnswersAContinuationWithNothing()
+    {
+        var permissionRequest = AcpWire.ReadCapture("permission_request.json");
+        var agy = new ScriptedAgy((_, request) => PromptTextOf(request) == Const.RefusedActionContinuationPrompt
+            ? [AcpWire.Result(request, EndTurn)]
+            : [permissionRequest, AcpWire.Result(request, EndTurn)]);
+        await using var pool = CreatePool(agy, new FakeTimeProvider());
+
+        var result = await pool.PromptAsync(ChatId, "что в win.ini?", NoOutput, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Text, Is.Empty);
+            Assert.That(result.EndedOnRefusal, Is.True);
+            Assert.That(PromptsSentTo(agy.Processes[0]), Has.Length.EqualTo(3));
+        });
+    }
+
+    /// <summary>
+    /// agy failing the continuation (here: out of quota) does not undo what the agent said
+    /// before the refusal: the reply so far is delivered, and nothing starts over on the
+    /// fallback model - the rule <see cref="AgyErrorNotice"/> applies within one prompt.
+    /// </summary>
+    [Test]
+    public async Task PromptAsync_DeliversTheReplySoFar_WhenAgyFailsTheContinuation()
+    {
+        var permissionRequest = AcpWire.ReadCapture("permission_request.json");
+        var quotaNotice = AcpWire.ReadCapture("quota_notice_update.json");
+        var agy = new ScriptedAgy((_, request) => PromptTextOf(request) == Const.RefusedActionContinuationPrompt
+            ? [quotaNotice, AcpWire.Result(request, EndTurn)]
+            : [AcpWire.MessageChunk("Сейчас посмотрю."), permissionRequest, AcpWire.Result(request, EndTurn)]);
+        await using var pool = CreatePool(agy, new FakeTimeProvider(), fallbackModel: FallbackModel);
+
+        var result = await pool.PromptAsync(ChatId, "что в win.ini?", NoOutput, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Text, Is.EqualTo("Сейчас посмотрю."));
+            Assert.That(agy.Processes, Has.Count.EqualTo(1));
+            Assert.That(agy.Processes[0].IsAlive, Is.True);
+        });
+    }
+
+    /// <summary>
+    /// With nothing said before the refusal there is no reply to keep: the failed
+    /// continuation fails the turn like any other failed prompt, fallback model included.
+    /// </summary>
+    [Test]
+    public async Task PromptAsync_FailsTheTurn_WhenAgyFailsTheContinuationOfASilentTurn()
+    {
+        var permissionRequest = AcpWire.ReadCapture("permission_request.json");
+        var quotaNotice = AcpWire.ReadCapture("quota_notice_update.json");
+        var agy = new ScriptedAgy((process, request) => (process, PromptTextOf(request) == Const.RefusedActionContinuationPrompt) switch
+        {
+            (0, false) => [permissionRequest, AcpWire.Result(request, EndTurn)],
+            (0, true) => [quotaNotice, AcpWire.Result(request, EndTurn)],
+            _ => Reply(request, "ok"),
+        });
+        await using var pool = CreatePool(agy, new FakeTimeProvider(), fallbackModel: FallbackModel);
+
+        var result = await pool.PromptAsync(ChatId, "что в win.ini?", NoOutput, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Text, Is.EqualTo("ok"));
+            Assert.That(agy.Processes, Has.Count.EqualTo(2));
+            Assert.That(ModelsSelectedBy(agy.Processes[1]), Is.EqualTo(new[] { FallbackModel }));
+        });
+    }
+
+    [Test]
+    public async Task PromptAsync_DoesNotContinueATurnThatHasUsedUpItsBudget()
+    {
+        const int budgetSeconds = 60;
+        var permissionRequest = AcpWire.ReadCapture("permission_request.json");
+        var time = new FakeTimeProvider();
+        var agy = new ScriptedAgy((_, request) =>
+        {
+            time.Advance(TimeSpan.FromSeconds(budgetSeconds));
+            return [permissionRequest, AcpWire.Result(request, EndTurn)];
+        });
+        await using var pool = CreatePool(agy, time, promptTimeoutSeconds: budgetSeconds);
+
+        var result = await pool.PromptAsync(ChatId, "hi", NoOutput, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.EndedOnRefusal, Is.True);
+            Assert.That(PromptsSentTo(agy.Processes[0]), Has.Length.EqualTo(1));
         });
     }
 
@@ -233,6 +376,13 @@ internal sealed class AcpSessionPoolSessionTests
     private const string EndTurn = """{"stopReason":"end_turn"}""";
 
     private static string[] Reply(JsonElement request, string text) => [AcpWire.MessageChunk(text), AcpWire.Result(request, EndTurn)];
+
+    private static string? PromptTextOf(JsonElement request) => request.GetProperty("params").GetProperty("prompt")[0].GetProperty("text").GetString();
+
+    private static string?[] PromptsSentTo(ScriptedAcpTransport process)
+    {
+        return [.. process.Sent.Where(static message => AcpWire.MethodOf(message) == Prompt).Select(PromptTextOf)];
+    }
 
     private static string?[] ModelsSelectedBy(ScriptedAcpTransport process)
     {

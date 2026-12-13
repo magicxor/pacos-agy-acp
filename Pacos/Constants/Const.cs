@@ -91,6 +91,11 @@ public static class Const
     // mistaken for a complete one. Plain text: it must read the same in MarkdownV2 messages
     // and in unformatted captions.
     public const string TurnTimeoutNotice = "(Ответ неполный: не уложился в лимит времени и остановился на полпути. Можно попросить продолжить.)";
+
+    // Sent in place of a user message when agy has ended a turn on a permission request the bot
+    // refused (see AcpSessionPool): the agent learns what happened and gets to finish its reply.
+    public const string RefusedActionContinuationPrompt = "[SYSTEM: Последнее действие отклонено политикой безопасности бота, ход был прерван. Не повторяй это действие и не пытайся его обойти. Заверши ответ на последнее сообщение пользователя с тем, что есть.]";
+
     public const int MaxTelegramMediaGroupSize = 10;
 
     // A rich message can embed many files; this bounds how many of one message are downloaded for the agent.

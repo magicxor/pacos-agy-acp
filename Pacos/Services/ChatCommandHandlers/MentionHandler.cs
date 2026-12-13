@@ -109,7 +109,8 @@ public sealed class MentionHandler
     /// handshake timeouts and empty results — which fail fast and may succeed on a fresh
     /// session — are retried, but <see cref="AgyTurnTimeoutException"/> is deliberately not
     /// handled: an over-budget turn would redo the same work and exhaust the budget again, so
-    /// it must run exactly once. Taking the sleep durations as a parameter keeps the policy
+    /// it must run exactly once. Neither is <see cref="AgyTurnRefusedException"/>: the actions
+    /// the policy refused would be refused again. Taking the sleep durations as a parameter keeps the policy
     /// fast to exercise in tests.
     /// </summary>
     internal static IAsyncPolicy<ChatResponseInfo> BuildChatResponseRetryPolicy(

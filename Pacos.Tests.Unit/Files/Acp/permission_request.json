@@ -1,0 +1,50 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "session/request_permission",
+  "params": {
+    "sessionId": "11111111-2222-3333-4444-555555555555",
+    "toolCall": {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "call_4722179897835499595",
+      "name": "read_file",
+      "args": {
+        "Path": "C:/Windows/win.ini"
+      },
+      "status": "pending",
+      "kind": "read",
+      "title": "File ../../../../Windows/win.ini",
+      "locations": [
+        {
+          "path": "C:\\Windows\\win.ini"
+        }
+      ],
+      "rawInput": {
+        "Path": "C:/Windows/win.ini"
+      }
+    },
+    "options": [
+      {
+        "optionId": "allow",
+        "name": "Allow",
+        "kind": "allow_once"
+      },
+      {
+        "optionId": "deny",
+        "name": "Deny",
+        "kind": "reject_once"
+      }
+    ],
+    "_meta": {
+      "antigravity": {
+        "autoReview": {
+          "decision": "escalated",
+          "mode": "accept-edits",
+          "trigger": {
+            "type": "default_fallback"
+          }
+        }
+      }
+    }
+  }
+}
