@@ -95,6 +95,7 @@ public sealed class Program
                     services.AddSingleton<ResetHandler>();
                     services.AddSingleton<MentionHandler>();
                     services.AddSingleton<TelegramWebhookSecret>();
+                    services.AddSingleton<TelegramWebhookRegistrar>();
                     services.AddSingleton<TelegramLongPollingReceiver>();
                     services.AddSingleton<TelegramBotService>();
                     services.AddSingleton<ITelegramUpdateDispatcher>(s => s.GetRequiredService<TelegramBotService>());

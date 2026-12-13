@@ -13,8 +13,6 @@ namespace Pacos.Services;
 /// </summary>
 public sealed class TelegramLongPollingReceiver
 {
-    internal static readonly TimeSpan ErrorDelay = TimeSpan.FromSeconds(5);
-
     private const int UpdateLimit = 100;
 
     private static readonly int LongPollingSeconds = (int)TelegramRequestTimeouts.LongPolling.TotalSeconds;
@@ -68,7 +66,7 @@ public sealed class TelegramLongPollingReceiver
             catch (RequestException e)
             {
                 LogPollingError(e);
-                await Task.Delay(GetErrorDelay(e), _timeProvider, cancellationToken);
+                await Task.Delay(TelegramRetryDelay.After(e), _timeProvider, cancellationToken);
                 continue;
             }
 
@@ -80,13 +78,6 @@ public sealed class TelegramLongPollingReceiver
             }
         }
     }
-
-    // Flood control (429) may ask for a longer pause than the default one.
-    private static TimeSpan GetErrorDelay(RequestException exception)
-        => exception is ApiRequestException { Parameters.RetryAfter: { } retryAfterSeconds }
-           && TimeSpan.FromSeconds(retryAfterSeconds) > ErrorDelay
-            ? TimeSpan.FromSeconds(retryAfterSeconds)
-            : ErrorDelay;
 
     private void LogPollingError(RequestException exception)
     {
