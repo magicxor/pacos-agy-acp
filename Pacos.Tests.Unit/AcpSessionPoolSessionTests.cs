@@ -159,6 +159,58 @@ internal sealed class AcpSessionPoolSessionTests
         });
     }
 
+    /// <summary>
+    /// agy failing the continuation (here: out of quota) does not undo what the agent said
+    /// before the refusal: the reply so far is delivered, and nothing starts over on the
+    /// fallback model - the rule <see cref="AgyErrorNotice"/> applies within one prompt.
+    /// </summary>
+    [Test]
+    public async Task PromptAsync_DeliversTheReplySoFar_WhenAgyFailsTheContinuation()
+    {
+        var permissionRequest = AcpWire.ReadCapture("permission_request.json");
+        var quotaNotice = AcpWire.ReadCapture("quota_notice_update.json");
+        var agy = new ScriptedAgy((_, request) => PromptTextOf(request) == Const.RefusedActionContinuationPrompt
+            ? [quotaNotice, AcpWire.Result(request, EndTurn)]
+            : [AcpWire.MessageChunk("Сейчас посмотрю."), permissionRequest, AcpWire.Result(request, EndTurn)]);
+        await using var pool = CreatePool(agy, new FakeTimeProvider(), fallbackModel: FallbackModel);
+
+        var result = await pool.PromptAsync(ChatId, "что в win.ini?", NoOutput, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Text, Is.EqualTo("Сейчас посмотрю."));
+            Assert.That(agy.Processes, Has.Count.EqualTo(1));
+            Assert.That(agy.Processes[0].IsAlive, Is.True);
+        });
+    }
+
+    /// <summary>
+    /// With nothing said before the refusal there is no reply to keep: the failed
+    /// continuation fails the turn like any other failed prompt, fallback model included.
+    /// </summary>
+    [Test]
+    public async Task PromptAsync_FailsTheTurn_WhenAgyFailsTheContinuationOfASilentTurn()
+    {
+        var permissionRequest = AcpWire.ReadCapture("permission_request.json");
+        var quotaNotice = AcpWire.ReadCapture("quota_notice_update.json");
+        var agy = new ScriptedAgy((process, request) => (process, PromptTextOf(request) == Const.RefusedActionContinuationPrompt) switch
+        {
+            (0, false) => [permissionRequest, AcpWire.Result(request, EndTurn)],
+            (0, true) => [quotaNotice, AcpWire.Result(request, EndTurn)],
+            _ => Reply(request, "ok"),
+        });
+        await using var pool = CreatePool(agy, new FakeTimeProvider(), fallbackModel: FallbackModel);
+
+        var result = await pool.PromptAsync(ChatId, "что в win.ini?", NoOutput, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Text, Is.EqualTo("ok"));
+            Assert.That(agy.Processes, Has.Count.EqualTo(2));
+            Assert.That(ModelsSelectedBy(agy.Processes[1]), Is.EqualTo(new[] { FallbackModel }));
+        });
+    }
+
     [Test]
     public async Task PromptAsync_DoesNotContinueATurnThatHasUsedUpItsBudget()
     {

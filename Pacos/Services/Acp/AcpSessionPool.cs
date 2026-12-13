@@ -287,12 +287,22 @@ public sealed class AcpSessionPool : IAsyncDisposable
                 continuation,
                 MaxContinuationsAfterRefusal);
 
-            var next = await session.Connection.PromptAsync(
-                session.SessionId,
-                Const.RefusedActionContinuationPrompt,
-                remaining,
-                cancellationToken);
-            result = result.FollowedBy(next);
+            try
+            {
+                var next = await session.Connection.PromptAsync(
+                    session.SessionId,
+                    Const.RefusedActionContinuationPrompt,
+                    remaining,
+                    cancellationToken);
+                result = result.FollowedBy(next);
+            }
+            catch (AgyTurnFailedException e) when (!string.IsNullOrWhiteSpace(result.Text))
+            {
+                // The rule of AgyErrorNotice, across prompts: an error that follows real
+                // content does not undo the reply so far, which is worth more than starting over.
+                _logger.LogWarning(e, "agy failed the continuation of a turn; delivering the reply so far");
+                break;
+            }
         }
 
         return result;
