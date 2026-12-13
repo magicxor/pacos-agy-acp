@@ -17,17 +17,18 @@ public sealed record AcpPromptResult(string Text, bool TimedOut, bool EndedOnRef
 
     /// <summary>
     /// This turn and the prompt that took it up again as one reply: the text of both, and
-    /// how the later one ended.
+    /// how the later one ended. A later prompt that said nothing leaves the turn where it
+    /// was: if it had ended on a refusal, the agent has still said nothing since.
     /// </summary>
     public AcpPromptResult FollowedBy(AcpPromptResult next)
     {
-        if (string.IsNullOrWhiteSpace(Text))
+        if (string.IsNullOrWhiteSpace(next.Text))
         {
-            return next;
+            return next with { Text = Text, EndedOnRefusal = EndedOnRefusal || next.EndedOnRefusal };
         }
 
-        return string.IsNullOrWhiteSpace(next.Text)
-            ? next with { Text = Text }
+        return string.IsNullOrWhiteSpace(Text)
+            ? next
             : next with { Text = Text.TrimEnd() + PartSeparator + next.Text.TrimStart() };
     }
 }

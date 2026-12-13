@@ -160,6 +160,29 @@ internal sealed class AcpSessionPoolSessionTests
     }
 
     /// <summary>
+    /// A continuation the agent answers with nothing leaves the turn ended on the refusal: it
+    /// is continued again, and still counts as refused when the continuations run out.
+    /// </summary>
+    [Test]
+    public async Task PromptAsync_ContinuesAgain_WhenTheAgentAnswersAContinuationWithNothing()
+    {
+        var permissionRequest = AcpWire.ReadCapture("permission_request.json");
+        var agy = new ScriptedAgy((_, request) => PromptTextOf(request) == Const.RefusedActionContinuationPrompt
+            ? [AcpWire.Result(request, EndTurn)]
+            : [permissionRequest, AcpWire.Result(request, EndTurn)]);
+        await using var pool = CreatePool(agy, new FakeTimeProvider());
+
+        var result = await pool.PromptAsync(ChatId, "что в win.ini?", NoOutput, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Text, Is.Empty);
+            Assert.That(result.EndedOnRefusal, Is.True);
+            Assert.That(PromptsSentTo(agy.Processes[0]), Has.Length.EqualTo(3));
+        });
+    }
+
+    /// <summary>
     /// agy failing the continuation (here: out of quota) does not undo what the agent said
     /// before the refusal: the reply so far is delivered, and nothing starts over on the
     /// fallback model - the rule <see cref="AgyErrorNotice"/> applies within one prompt.
