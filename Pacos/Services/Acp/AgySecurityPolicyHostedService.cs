@@ -15,10 +15,12 @@ namespace Pacos.Services.Acp;
 ///
 /// The policy is fail-closed. <c>agy acp</c> honors the permission rules of this
 /// settings.json and, for any action they neither allow nor deny, asks its client — and
-/// Pacos refuses every such request (see <see cref="AcpPermissionResponder"/>). So the
+/// Pacos refuses every such request (see <see cref="AcpPermissionResponder"/>), which also
+/// ends the turn on the spot. So the
 /// <c>allow</c> list below is load-bearing — everything the agent legitimately
 /// needs (workspace/brain file I/O, MCP tools, web access) must be
-/// explicitly allowed or the bot stops working.
+/// explicitly allowed or the bot stops working. It takes agy 1.5.30 or newer: the ACP server
+/// of 1.5.28 and 1.5.29 ignores the rules altogether and asks about every action.
 ///
 /// Matching semantics (verified empirically against agy 1.1.4, unchanged in the 1.5 docs):
 /// precedence is Deny &gt; Ask &gt; Allow; file rules are literal absolute paths that
