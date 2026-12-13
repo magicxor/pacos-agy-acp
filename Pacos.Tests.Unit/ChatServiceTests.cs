@@ -55,6 +55,33 @@ internal sealed class ChatServiceTests
         });
     }
 
+    /// <summary>
+    /// Returned as an empty reply, such a turn would be rerun by the retry policy - three
+    /// prompts a time - only to have the same actions refused again.
+    /// </summary>
+    [Test]
+    public void ToChatResponse_WhenEndedOnRefusalWithNothingUsable_Throws()
+    {
+        Assert.Throws<AgyTurnRefusedException>(() =>
+            ChatService.ToChatResponse(new AcpPromptResult("  ", TimedOut: false, EndedOnRefusal: true), []));
+    }
+
+    [Test]
+    public void ToChatResponse_WhenEndedOnRefusalWithText_DeliversTheText()
+    {
+        var response = ChatService.ToChatResponse(new AcpPromptResult("Сейчас посмотрю.", TimedOut: false, EndedOnRefusal: true), []);
+
+        Assert.That(response.Text, Is.EqualTo("Сейчас посмотрю."));
+    }
+
+    [Test]
+    public void ToChatResponse_WhenEndedOnRefusalWithOnlyFiles_DeliversTheFiles()
+    {
+        var response = ChatService.ToChatResponse(new AcpPromptResult(string.Empty, TimedOut: false, EndedOnRefusal: true), [Chart]);
+
+        Assert.That(response.Files, Is.EqualTo(new[] { Chart }));
+    }
+
     [Test]
     public void ResolveFileNames_WhenNoAttachments_ReturnsNoNames()
     {

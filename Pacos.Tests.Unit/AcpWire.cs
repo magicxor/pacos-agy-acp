@@ -42,8 +42,18 @@ internal static class AcpWire
         return Update(JsonSerializer.Serialize(new { sessionUpdate, content = new { type = "text", text }, messageId }));
     }
 
+    public static string ToolCall(string title)
+    {
+        return Update(JsonSerializer.Serialize(new { sessionUpdate = "tool_call", toolCallId = "call_1", status = "in_progress", title }));
+    }
+
+    public static string ToolCallUpdate(string status)
+    {
+        return Update(JsonSerializer.Serialize(new { sessionUpdate = "tool_call_update", toolCallId = "call_1", status }));
+    }
+
     /// <summary>
-    /// A message captured from agy 1.5.28, with the session id replaced and account details removed.
+    /// A message captured from agy, with the session id replaced and account details removed.
     /// </summary>
     public static string ReadCapture(string fileName)
     {

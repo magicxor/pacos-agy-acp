@@ -19,7 +19,7 @@ Pacos is a .NET-based Telegram bot designed to interact in group chats. It drive
 - **Chat Management**:
     - **Reset History**: Users can clear the agent's session for a specific chat with the `!resetx` command.
 - **Language Identification**: Detects the language of incoming messages to tailor responses (using `NTextCat` with `Core14.profile.xml`).
-- **Sandboxed Execution**: An enforced agy permission policy (written at startup) denies all shell commands and restricts the agent's file access to its per-chat workspace and the brain staging dir; whatever the policy does not explicitly allow agy asks the bot about, and the bot refuses. File delivery is handled by the filemcp MCP server, not the shell. The real isolation boundary is the container (non-root user, restricted volume).
+- **Sandboxed Execution**: An enforced agy permission policy (written at startup) denies all shell commands and restricts the agent's file access to its per-chat workspace and the brain staging dir; whatever the policy does not explicitly allow agy asks the bot about, and the bot refuses. agy ends the turn on such a refusal, so the bot then tells the agent what happened and lets it finish its reply. File delivery is handled by the filemcp MCP server, not the shell. The real isolation boundary is the container (non-root user, restricted volume).
 - **Asynchronous Processing**: Handles incoming Telegram updates and agent interactions asynchronously using a background task queue to ensure responsiveness.
 
 ## Core Technologies
@@ -55,7 +55,7 @@ The bot reads its settings from environment variables or an `appsettings.json` f
 
 ## Setup and Running
 
-1.  Ensure you have the .NET SDK and the `agy` executable (1.5.28 or newer; `agy acp --help` must work) available on `PATH`, and that agy is signed in (`agy login --status`).
+1.  Ensure you have the .NET SDK and the `agy` executable (1.5.30 or newer: the ACP server of earlier versions ignores the permission policy, so every MCP tool call is refused) available on `PATH`, and that agy is signed in (`agy login --status`).
 2.  Configure the required settings (see **Configuration** section).
 3.  Create `Core14.profile.xml` (for NTextCat language identification) in the application's root directory.
 4.  Run the application:
@@ -65,7 +65,7 @@ The bot reads its settings from environment variables or an `appsettings.json` f
 
 When running in Docker, the agy state directory (`/home/agent/.gemini`) should be backed by a named volume so the agent's OAuth credentials and state persist across deployments (see the deploy workflow). The `movieadvisor-api` sidecar keeps its SQLite database on the `movieadvisor-state` volume for the same reason: without it every chat's movie history resets on redeploy and the whole cinema line-up looks new again.
 
-The Docker image pins agy through `AGY_VERSION` in `Pacos/Dockerfile`. agy reports a failed turn (quota exhausted, model unreachable) not as a protocol error but as an ordinary agent message, one line of the form `⚠ <error>`, which the bot recognizes to retry or switch to the fallback model; re-check that format when bumping the version (`AgyErrorNotice` and its tests pin a captured sample). The opt-in live tests exercise the installed agy end to end: `dotnet test --filter FullyQualifiedName~AgyAcpLiveTests` (needs a signed-in agy on `PATH`, spends a little quota, never runs in CI).
+The Docker image pins agy through `AGY_VERSION` in `Pacos/Dockerfile`. agy reports a failed turn (quota exhausted, model unreachable) not as a protocol error but as an ordinary agent message, one line of the form `⚠ <error>`, which the bot recognizes to retry or switch to the fallback model; re-check that format when bumping the version (`AgyErrorNotice` and its tests pin a captured sample). The opt-in live tests exercise the installed agy end to end, including whole turns under the security policy (an allowed MCP tool, an image a subagent generated and delivered): `dotnet test --filter FullyQualifiedName~AgyAcpLive` (needs a signed-in agy on `PATH`, spends a little quota, never runs in CI). The policy tests give agy a state directory of their own, so your agy settings are not touched.
 
 In production the webhook is reached through nginx on the host, which terminates TLS and proxies the webhook path to the container's port published on `127.0.0.1:${PACOS_HTTP_PORT}` (`docker-compose.deploy.yml`). Set the `PACOS__WEBHOOKURL` and `PACOS_HTTP_PORT` variables of each GitHub environment (a distinct port per environment) to enable it; leaving `PACOS__WEBHOOKURL` empty keeps that environment on long polling.
 

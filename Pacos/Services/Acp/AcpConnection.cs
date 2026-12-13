@@ -174,7 +174,8 @@ public sealed class AcpConnection : IAsyncDisposable
                 result = await CancelTurnAsync(sessionId, completion.Task, timeouts.CancelGrace, cancellationToken);
             }
 
-            return BuildPromptResult(result, cancelled, CaptureMessages(turn));
+            var (messages, endedOnRefusal) = CaptureTurn(turn);
+            return BuildPromptResult(result, cancelled, messages, endedOnRefusal);
         }
         finally
         {
@@ -238,7 +239,7 @@ public sealed class AcpConnection : IAsyncDisposable
         }
     }
 
-    private AcpPromptResult BuildPromptResult(JsonElement result, bool cancelled, IReadOnlyList<string> messages)
+    private AcpPromptResult BuildPromptResult(JsonElement result, bool cancelled, IReadOnlyList<string> messages, bool endedOnRefusal)
     {
         var stopReason = result.GetStringOrNull("stopReason");
         var endedNormally = stopReason == EndTurnStopReason;
@@ -256,14 +257,14 @@ public sealed class AcpConnection : IAsyncDisposable
             _logger.LogWarning("agy ended the turn with stop reason '{StopReason}'", stopReason ?? "(none)");
         }
 
-        return new AcpPromptResult(string.Concat(messages), timedOut);
+        return new AcpPromptResult(string.Concat(messages), timedOut, EndedOnRefusal: endedNormally && endedOnRefusal);
     }
 
-    private IReadOnlyList<string> CaptureMessages(TurnBuffer turn)
+    private (IReadOnlyList<string> Messages, bool EndedOnRefusal) CaptureTurn(TurnBuffer turn)
     {
         lock (_turnGate)
         {
-            return turn.ToMessages();
+            return (turn.ToMessages(), turn.EndedOnRefusal);
         }
     }
 
@@ -418,6 +419,12 @@ public sealed class AcpConnection : IAsyncDisposable
             AcpPermissionResponder.Describe(parameters),
             outcome.Outcome);
 
+        // Before the answer goes out: whatever agy sends in reaction to it comes after.
+        lock (_turnGate)
+        {
+            _turn?.NoteRefusal();
+        }
+
         await SendAsync(new JsonRpcMessage { Id = id, Result = new { outcome } }, cancellationToken);
     }
 
@@ -444,7 +451,11 @@ public sealed class AcpConnection : IAsyncDisposable
             case "agent_message_chunk":
                 AppendMessageChunk(update);
                 break;
+            case "agent_thought_chunk":
+                NoteAgentActivity();
+                break;
             case "tool_call":
+                NoteAgentActivity();
                 _logger.LogDebug("agy tool call: {Title}", update.GetStringOrNull("title") ?? "(untitled)");
                 break;
             case "tool_call_update" when update.GetStringOrNull("status") == FailedToolCallStatus:
@@ -472,6 +483,14 @@ public sealed class AcpConnection : IAsyncDisposable
             }
 
             _turn.Append(messageId, text);
+        }
+    }
+
+    private void NoteAgentActivity()
+    {
+        lock (_turnGate)
+        {
+            _turn?.NoteAgentActivity();
         }
     }
 
@@ -513,8 +532,21 @@ public sealed class AcpConnection : IAsyncDisposable
         /// </summary>
         public long RequestId { get; }
 
+        /// <summary>
+        /// True while the last thing that happened in the turn is a permission request Pacos
+        /// refused: the agent has not been heard from since - no text, no thought, no tool
+        /// call. A turn that ends in this state was ended by agy over the refusal.
+        /// </summary>
+        public bool EndedOnRefusal { get; private set; }
+
+        public void NoteRefusal() => EndedOnRefusal = true;
+
+        public void NoteAgentActivity() => EndedOnRefusal = false;
+
         public void Append(string? messageId, string text)
         {
+            EndedOnRefusal = false;
+
             if (_messages.Count > 0 && _messages[^1].MessageId == messageId)
             {
                 _messages[^1].Text.Append(text);

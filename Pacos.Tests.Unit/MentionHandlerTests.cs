@@ -29,6 +29,21 @@ internal sealed class MentionHandlerTests
     }
 
     [Test]
+    public void BuildChatResponseRetryPolicy_DoesNotRetryARefusedTurn()
+    {
+        var attempts = 0;
+        var policy = MentionHandler.BuildChatResponseRetryPolicy(NoRetryDelays, (_, _, _) => { });
+
+        Assert.ThrowsAsync<AgyTurnRefusedException>(() => policy.ExecuteAsync(() =>
+        {
+            attempts++;
+            throw new AgyTurnRefusedException("refused");
+        }));
+
+        Assert.That(attempts, Is.EqualTo(1));
+    }
+
+    [Test]
     public void BuildChatResponseRetryPolicy_RetriesTransientAcpFailureFourTimes()
     {
         var attempts = 0;
