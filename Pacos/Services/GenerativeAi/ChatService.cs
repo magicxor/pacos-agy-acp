@@ -89,13 +89,24 @@ public sealed class ChatService : IAsyncDisposable
     /// the deadline are still delivered, flagged as <see cref="ChatResponseInfo.TimedOut"/> so
     /// the reply can say it is incomplete. Throwing (instead of returning the empty reply)
     /// keeps the retry policy from rerunning a turn that already exhausted its budget.
+    /// <para>
+    /// The same goes for a turn that ended on a refused permission request and stayed silent
+    /// through its continuations: rerun, it would only get the same actions refused again.
+    /// </para>
     /// </summary>
     internal static ChatResponseInfo ToChatResponse(AcpPromptResult result, IReadOnlyList<OutputFile> outputFiles)
     {
         var responseText = result.Text.Trim();
-        if (result.TimedOut && responseText.Length == 0 && outputFiles.Count == 0)
+        var hasNothingUsable = responseText.Length == 0 && outputFiles.Count == 0;
+
+        if (result.TimedOut && hasNothingUsable)
         {
             throw new AgyTurnTimeoutException("agy turn hit its time budget without producing a reply");
+        }
+
+        if (result.EndedOnRefusal && hasNothingUsable)
+        {
+            throw new AgyTurnRefusedException("the security policy refused what the agent tried to do, and it gave no reply");
         }
 
         return new ChatResponseInfo(responseText, outputFiles, result.TimedOut);
