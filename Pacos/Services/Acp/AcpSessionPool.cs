@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using Microsoft.Extensions.Options;
+using Pacos.Constants;
 using Pacos.Models.Options;
 
 namespace Pacos.Services.Acp;
@@ -32,6 +33,10 @@ public sealed class AcpSessionPool : IAsyncDisposable
     // The only way left to switch telemetry off from here: agy no longer reads
     // enableTelemetry from settings.json, where the policy used to set it.
     private const string DisableTelemetryFlag = "--disable-telemetry";
+
+    // The agent may answer the first continuation with another action that is refused; past
+    // the second the reply is delivered as it is rather than asked for again.
+    private const int MaxContinuationsAfterRefusal = 2;
 
     private static readonly TimeSpan IdleSweepInterval = TimeSpan.FromMinutes(1);
 
@@ -242,11 +247,7 @@ public sealed class AcpSessionPool : IAsyncDisposable
     {
         try
         {
-            return await session.Connection.PromptAsync(
-                session.SessionId,
-                promptText,
-                _turnTimeouts,
-                cancellationToken);
+            return await PromptToTheEndAsync(session, promptText, cancellationToken);
         }
         catch (AgyTurnFailedException e) when (hasProducedOutput())
         {
@@ -257,6 +258,44 @@ public sealed class AcpSessionPool : IAsyncDisposable
         {
             throw new AgyTurnTimeoutException(e.Message, e);
         }
+    }
+
+    /// <summary>
+    /// Sends the prompt and, as long as agy ends the turn on a permission request Pacos
+    /// refused, takes the turn up again. agy takes such a refusal for the user stopping the
+    /// agent: it ends the turn there and then, before the agent has said a word about it, and
+    /// the reply would be cut short or empty. The follow-up prompt tells the agent what
+    /// happened and lets it finish the reply. All of it comes out of the one budget of the turn.
+    /// </summary>
+    private async Task<AcpPromptResult> PromptToTheEndAsync(
+        ChatSession session,
+        string promptText,
+        CancellationToken cancellationToken)
+    {
+        var startedAt = _timeProvider.GetTimestamp();
+        var result = await session.Connection.PromptAsync(session.SessionId, promptText, _turnTimeouts, cancellationToken);
+
+        for (var continuation = 1; result.EndedOnRefusal && continuation <= MaxContinuationsAfterRefusal; continuation++)
+        {
+            if (_turnTimeouts.After(_timeProvider.GetElapsedTime(startedAt)) is not { } remaining)
+            {
+                break;
+            }
+
+            _logger.LogInformation(
+                "agy ended the turn on a refused permission request; continuing it ({Continuation} of at most {MaxContinuations})",
+                continuation,
+                MaxContinuationsAfterRefusal);
+
+            var next = await session.Connection.PromptAsync(
+                session.SessionId,
+                Const.RefusedActionContinuationPrompt,
+                remaining,
+                cancellationToken);
+            result = result.FollowedBy(next);
+        }
+
+        return result;
     }
 
     /// <summary>

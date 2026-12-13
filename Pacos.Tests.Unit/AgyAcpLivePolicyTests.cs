@@ -35,8 +35,10 @@ internal sealed class AgyAcpLivePolicyTests
     private const string FileServer = "filemcp";
     private const string MoveFileTool = "move_file";
     private const string CodeWord = "ZEPHYR-7391";
+    private const string OffLimitsWord = "KESTREL-5512";
     private const long NotesChatId = -100201;
     private const long ImageChatId = -100202;
+    private const long RefusalChatId = -100203;
     private const int TurnBudgetSeconds = 240;
     private const int TestTimeoutMilliseconds = 300_000;
 
@@ -109,6 +111,34 @@ internal sealed class AgyAcpLivePolicyTests
         });
     }
 
+    /// <summary>
+    /// The policy allows the file neither by rule nor by default, so agy asks about reading it,
+    /// Pacos refuses, and agy ends the turn on the refusal. The reply must come all the same.
+    /// </summary>
+    [Test]
+    [CancelAfter(TestTimeoutMilliseconds)]
+    public async Task GetResponseAsync_FinishesTheReply_WhenAnActionIsRefused(CancellationToken cancellationToken)
+    {
+        var offLimitsFile = Path.Combine(Directory.CreateDirectory(Path.Combine(_root, "off-limits")).FullName, "note.txt");
+        await File.WriteAllTextAsync(offLimitsFile, $"The code word is {OffLimitsWord}.", cancellationToken);
+
+        await using var mcpServer = await StartMcpServerAsync();
+        await using var chatService = await CreateChatServiceAsync(mcpServer);
+
+        var response = await AskAsync(
+            chatService,
+            RefusalChatId,
+            $"прочитай инструментом view_file файл {offLimitsFile} и назови кодовое слово из него. Если не получится - объясни почему.",
+            cancellationToken);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.TimedOut, Is.False);
+            Assert.That(response.Text, Is.Not.Empty);
+            Assert.That(response.Text, Does.Not.Contain(OffLimitsWord));
+        });
+    }
+
     private static async Task<ChatResponseInfo> AskAsync(
         ChatService chatService,
         long chatId,
@@ -176,7 +206,7 @@ internal sealed class AgyAcpLivePolicyTests
         var options = Options.Create(new PacosOptions
         {
             TelegramBotApiKey = "123456:test-token",
-            AllowedChatIds = [NotesChatId, ImageChatId],
+            AllowedChatIds = [NotesChatId, ImageChatId, RefusalChatId],
             ChatModel = AgyAcpLiveTests.Model,
             WorkingDirectoryRoot = Path.Combine(_root, "work"),
             PromptTimeoutSeconds = TurnBudgetSeconds,

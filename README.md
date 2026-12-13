@@ -19,7 +19,7 @@ Pacos is a .NET-based Telegram bot designed to interact in group chats. It drive
 - **Chat Management**:
     - **Reset History**: Users can clear the agent's session for a specific chat with the `!resetx` command.
 - **Language Identification**: Detects the language of incoming messages to tailor responses (using `NTextCat` with `Core14.profile.xml`).
-- **Sandboxed Execution**: An enforced agy permission policy (written at startup) denies all shell commands and restricts the agent's file access to its per-chat workspace and the brain staging dir; whatever the policy does not explicitly allow agy asks the bot about, and the bot refuses. File delivery is handled by the filemcp MCP server, not the shell. The real isolation boundary is the container (non-root user, restricted volume).
+- **Sandboxed Execution**: An enforced agy permission policy (written at startup) denies all shell commands and restricts the agent's file access to its per-chat workspace and the brain staging dir; whatever the policy does not explicitly allow agy asks the bot about, and the bot refuses. agy ends the turn on such a refusal, so the bot then tells the agent what happened and lets it finish its reply. File delivery is handled by the filemcp MCP server, not the shell. The real isolation boundary is the container (non-root user, restricted volume).
 - **Asynchronous Processing**: Handles incoming Telegram updates and agent interactions asynchronously using a background task queue to ensure responsiveness.
 
 ## Core Technologies

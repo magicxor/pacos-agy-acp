@@ -15,8 +15,9 @@ namespace Pacos.Services.Acp;
 ///
 /// The policy is fail-closed. <c>agy acp</c> honors the permission rules of this
 /// settings.json and, for any action they neither allow nor deny, asks its client — and
-/// Pacos refuses every such request (see <see cref="AcpPermissionResponder"/>), which also
-/// ends the turn on the spot. So the
+/// Pacos refuses every such request (see <see cref="AcpPermissionResponder"/>). agy ends the
+/// turn on a refusal; <see cref="AcpSessionPool"/> takes it up again, so that the agent can
+/// still reply. So the
 /// <c>allow</c> list below is load-bearing — everything the agent legitimately
 /// needs (workspace/brain file I/O, MCP tools, web access) must be
 /// explicitly allowed or the bot stops working. It takes agy 1.5.30 or newer: the ACP server
