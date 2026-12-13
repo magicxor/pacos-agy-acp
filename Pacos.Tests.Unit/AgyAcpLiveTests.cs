@@ -25,7 +25,7 @@ internal sealed class AgyAcpLiveTests
 
     private string _workingDir = string.Empty;
 
-    private static string Model => Environment.GetEnvironmentVariable(ModelVariable) is { Length: > 0 } model
+    internal static string Model => Environment.GetEnvironmentVariable(ModelVariable) is { Length: > 0 } model
         ? model
         : DefaultModel;
 

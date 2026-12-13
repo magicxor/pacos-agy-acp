@@ -26,6 +26,19 @@ public sealed record AgyTurnTimeouts(TimeSpan Turn, TimeSpan Watchdog)
     /// </summary>
     public TimeSpan CancelGrace => Watchdog - Turn;
 
+    /// <summary>
+    /// The deadlines for what is left of the budget once <paramref name="elapsed"/> of it is
+    /// spent, for a turn that takes more than one prompt; <c>null</c> when nothing is left.
+    /// </summary>
+    public AgyTurnTimeouts? After(TimeSpan elapsed)
+    {
+        var remaining = Turn - elapsed;
+
+        return remaining > TimeSpan.Zero
+            ? new AgyTurnTimeouts(remaining, remaining + CancelGrace)
+            : null;
+    }
+
     public static AgyTurnTimeouts FromBudget(int turnSeconds)
     {
         var graceSeconds = Math.Max(

@@ -7,6 +7,8 @@ namespace Pacos.Services.Acp;
 /// action its permission rules (see <see cref="AgySecurityPolicyHostedService"/>) neither allow
 /// nor deny; nobody is there to approve anything, so each request is refused. This is what
 /// keeps the policy fail-closed: the allow list is the complete set of things the agent may do.
+/// agy takes a refusal for the user stopping the agent and ends the turn on it, which is why
+/// <see cref="AcpSessionPool"/> then prompts the agent once more to let it finish its reply.
 /// </summary>
 public static class AcpPermissionResponder
 {

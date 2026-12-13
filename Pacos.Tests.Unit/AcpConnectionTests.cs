@@ -274,6 +274,65 @@ internal sealed class AcpConnectionTests
         });
     }
 
+    /// <summary>
+    /// What agy 1.5.30 sends when Pacos refuses a permission request: the tool call fails and
+    /// the turn ends at once, without another word from the agent.
+    /// </summary>
+    [Test]
+    public async Task PromptAsync_ReportsATurnAgyEndedOnARefusedPermissionRequest()
+    {
+        var permissionRequest = AcpWire.ReadCapture("permission_request.json");
+        await using var transport = new ScriptedAcpTransport(request => AcpWire.MethodOf(request) == Prompt
+            ?
+            [
+                AcpWire.MessageChunk("Сейчас посмотрю."),
+                AcpWire.ToolCall("File win.ini"),
+                permissionRequest,
+                AcpWire.ToolCallUpdate("in_progress"),
+                AcpWire.ToolCallUpdate("failed"),
+                AcpWire.Result(request, EndTurn),
+            ]
+            : []);
+        await using var connection = Connect(transport);
+
+        var result = await connection.PromptAsync(AcpWire.SessionId, "hi", Timeouts, CancellationToken.None);
+
+        var outcome = transport.Sent.Single(static message => message.TryGetProperty("result", out _)).GetProperty("result").GetProperty("outcome");
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.GetProperty("optionId").GetString(), Is.EqualTo("deny"));
+            Assert.That(result.EndedOnRefusal, Is.True);
+            Assert.That(result.TimedOut, Is.False);
+            Assert.That(result.Text, Is.EqualTo("Сейчас посмотрю."));
+        });
+    }
+
+    /// <summary>
+    /// A refusal the agent has got over is no reason to take the turn up again: anything it
+    /// does after the refusal shows that agy did not end the turn there.
+    /// </summary>
+    [TestCase("agent_message_chunk")]
+    [TestCase("agent_thought_chunk")]
+    [TestCase("tool_call")]
+    public async Task PromptAsync_DoesNotReportARefusal_OnceTheAgentHasGoneOn(string nextUpdate)
+    {
+        var permissionRequest = AcpWire.ReadCapture("permission_request.json");
+        var goingOn = nextUpdate switch
+        {
+            "agent_message_chunk" => AcpWire.MessageChunk("Не вышло."),
+            "agent_thought_chunk" => AcpWire.ThoughtChunk("The read was refused."),
+            _ => AcpWire.ToolCall("Search the web"),
+        };
+        await using var transport = new ScriptedAcpTransport(request => AcpWire.MethodOf(request) == Prompt
+            ? [permissionRequest, AcpWire.ToolCallUpdate("failed"), goingOn, AcpWire.Result(request, EndTurn)]
+            : []);
+        await using var connection = Connect(transport);
+
+        var result = await connection.PromptAsync(AcpWire.SessionId, "hi", Timeouts, CancellationToken.None);
+
+        Assert.That(result.EndedOnRefusal, Is.False);
+    }
+
     [Test]
     public async Task UnsupportedAgentRequest_IsAnsweredWithMethodNotFound()
     {

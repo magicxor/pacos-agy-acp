@@ -24,11 +24,16 @@ RUN apt-get update \
 
 # Install agy (Google Antigravity CLI), pinned to a known-good version. The bot runs one
 # `agy acp` process - the CLI's built-in ACP server - per chat, so agy must be on PATH.
-# On every AGY_VERSION bump re-check the one thing Pacos reads from agy that the protocol does
-# not specify: how a failed turn (quota, model unreachable) is reported. 1.5.28 ends such a turn
-# normally and sends the error as an agent message: a warning sign and one line of text, on a
-# line of its own - see AgyErrorNotice, and its tests, which pin a captured sample.
-ARG AGY_VERSION=1.5.28
+# Never below 1.5.30: the ACP server of 1.5.28 and 1.5.29 ignores the permission rules of
+# settings.json, so it asks Pacos about every MCP tool call, and a refused request ends the turn
+# on the spot - no web access, no file delivery, replies cut short.
+# On every AGY_VERSION bump re-check what Pacos relies on beyond the protocol:
+# - the security policy is honored over ACP (the opt-in AgyAcpLivePolicyTests run whole turns
+#   under it);
+# - how a failed turn (quota, model unreachable) is reported. agy ends such a turn normally and
+#   sends the error as an agent message: a warning sign and one line of text, on a line of its
+#   own - see AgyErrorNotice, and its tests, which pin a captured sample.
+ARG AGY_VERSION=1.5.30
 RUN ARCH=$(dpkg --print-architecture) && \
     case "$ARCH" in \
       amd64) ASSET="agy_cli_linux_x64.tar.gz" ;; \

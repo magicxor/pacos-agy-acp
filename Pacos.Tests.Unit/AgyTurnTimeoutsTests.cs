@@ -48,6 +48,21 @@ internal sealed class AgyTurnTimeoutsTests
     }
 
     [Test]
+    public void After_LeavesTheRestOfTheBudget_WithTheSameCancelGrace()
+    {
+        var rest = AgyTurnTimeouts.FromBudget(300).After(TimeSpan.FromSeconds(100));
+
+        Assert.That(rest, Is.EqualTo(new AgyTurnTimeouts(TimeSpan.FromSeconds(200), TimeSpan.FromSeconds(245))));
+    }
+
+    [TestCase(300)]
+    [TestCase(301)]
+    public void After_LeavesNothing_OnceTheBudgetIsSpent(int elapsedSeconds)
+    {
+        Assert.That(AgyTurnTimeouts.FromBudget(300).After(TimeSpan.FromSeconds(elapsedSeconds)), Is.Null);
+    }
+
+    [Test]
     public void FromBudget_LongBudget_CancelGraceGrowsWithTheBudget()
     {
         Assert.That(AgyTurnTimeouts.FromBudget(3600).CancelGrace, Is.EqualTo(TimeSpan.FromSeconds(540)));
