@@ -10,7 +10,8 @@ namespace Pacos.Tests.Unit;
 /// <summary>
 /// Answers getUpdates calls from a script, one step per call (a step may throw to simulate a
 /// failed poll). Once the script runs out it cancels polling, the way a host shutdown would.
-/// deleteWebhook calls succeed unless <see cref="DeleteWebhookScript"/> holds a step for them.
+/// deleteWebhook and setWebhook calls succeed unless <see cref="DeleteWebhookScript"/> or
+/// <see cref="SetWebhookScript"/> holds a step for them.
 /// </summary>
 internal sealed class ScriptedTelegramBotClient : ITelegramBotClient
 {
@@ -41,6 +42,8 @@ internal sealed class ScriptedTelegramBotClient : ITelegramBotClient
 
     public Queue<Func<bool>> DeleteWebhookScript { get; } = new();
 
+    public Queue<Func<bool>> SetWebhookScript { get; } = new();
+
     public bool LocalBotServer => false;
 
     public long BotId => 1;
@@ -51,7 +54,7 @@ internal sealed class ScriptedTelegramBotClient : ITelegramBotClient
 
     public async Task<TResponse> SendRequest<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
     {
-        if (request is not (GetUpdatesRequest or DeleteWebhookRequest))
+        if (request is not (GetUpdatesRequest or DeleteWebhookRequest or SetWebhookRequest))
         {
             throw new NotSupportedException($"Unexpected request {request.MethodName}");
         }
@@ -61,6 +64,11 @@ internal sealed class ScriptedTelegramBotClient : ITelegramBotClient
         if (request is DeleteWebhookRequest)
         {
             return (TResponse)(object)(!DeleteWebhookScript.TryDequeue(out var deleteStep) || deleteStep());
+        }
+
+        if (request is SetWebhookRequest)
+        {
+            return (TResponse)(object)(!SetWebhookScript.TryDequeue(out var setStep) || setStep());
         }
 
         if (_getUpdatesScript.TryDequeue(out var step))

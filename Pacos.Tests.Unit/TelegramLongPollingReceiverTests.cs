@@ -67,7 +67,7 @@ internal sealed class TelegramLongPollingReceiverTests
         var dispatcher = new RecordingUpdateDispatcher();
 
         var receiving = CreateReceiver(client, timeProvider).ReceiveAsync(dispatcher, AllowedUpdates, stopPolling.Token);
-        timeProvider.Advance(TelegramLongPollingReceiver.ErrorDelay - TimeSpan.FromSeconds(1));
+        timeProvider.Advance(TelegramRetryDelay.Default - TimeSpan.FromSeconds(1));
         var pollsDuringPause = client.GetUpdatesRequests.Count;
         timeProvider.Advance(TimeSpan.FromSeconds(1));
 
@@ -134,7 +134,7 @@ internal sealed class TelegramLongPollingReceiverTests
 
         var receiving = CreateReceiver(client, timeProvider).ReceiveAsync(new RecordingUpdateDispatcher(), AllowedUpdates, stopPolling.Token);
         var requestsDuringPause = client.Requests.Count;
-        timeProvider.Advance(TelegramLongPollingReceiver.ErrorDelay);
+        timeProvider.Advance(TelegramRetryDelay.Default);
 
         Assert.CatchAsync<OperationCanceledException>(() => receiving.WaitAsync(PollTimeout));
         Assert.Multiple(() =>

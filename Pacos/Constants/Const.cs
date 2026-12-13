@@ -56,6 +56,7 @@ public static class Const
                                                       3. fileName — имя файла с расширением, без разделителей пути (например, result.png).
                                                     - Ограничения (иначе перемещение будет отклонено): оба пути абсолютные, без сегментов '.' и '..'; файл должен существовать и быть свежим (создан в текущем ходе); в целевой директории не должно быть файла с таким же именем.
                                                     - Пример: move_file(sourceDirectory="/home/agent/.gemini/antigravity-cli/brain", targetDirectory="/tmp/pacos-agy/123/.turns/abc/output", fileName="result.png")
+                                                    - НЕ сообщай пользователю пути к файлам в выходной директории: файл и так придёт ему вложением, а путь — ненужный шум.
                                                     """;
 
     // Header of the skill index in the steering file; the per-skill lines are generated from
