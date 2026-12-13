@@ -19,7 +19,7 @@ public sealed class TelegramBotService : ITelegramUpdateDispatcher
     private readonly DrawHandler _drawHandler;
     private readonly ResetHandler _resetHandler;
     private readonly MentionHandler _mentionHandler;
-    private readonly TelegramWebhookSecret _webhookSecret;
+    private readonly TelegramWebhookRegistrar _webhookRegistrar;
     private readonly TelegramLongPollingReceiver _longPollingReceiver;
 
     private static readonly UpdateType[] AllowedUpdates = [UpdateType.Message];
@@ -32,7 +32,7 @@ public sealed class TelegramBotService : ITelegramUpdateDispatcher
         DrawHandler drawHandler,
         ResetHandler resetHandler,
         MentionHandler mentionHandler,
-        TelegramWebhookSecret webhookSecret,
+        TelegramWebhookRegistrar webhookRegistrar,
         TelegramLongPollingReceiver longPollingReceiver)
     {
         _logger = logger;
@@ -42,7 +42,7 @@ public sealed class TelegramBotService : ITelegramUpdateDispatcher
         _drawHandler = drawHandler;
         _resetHandler = resetHandler;
         _mentionHandler = mentionHandler;
-        _webhookSecret = webhookSecret;
+        _webhookRegistrar = webhookRegistrar;
         _longPollingReceiver = longPollingReceiver;
     }
 
@@ -114,13 +114,7 @@ public sealed class TelegramBotService : ITelegramUpdateDispatcher
     {
         if (_options.Value.WebhookUrl is { } webhookUrl)
         {
-            // A single connection makes Telegram deliver updates one by one and in order, as long polling does.
-            await _telegramBotClient.SetWebhook(
-                webhookUrl.AbsoluteUri,
-                maxConnections: 1,
-                allowedUpdates: AllowedUpdates,
-                secretToken: _webhookSecret.Value,
-                cancellationToken: cancellationToken);
+            await _webhookRegistrar.RegisterAsync(webhookUrl, AllowedUpdates, cancellationToken);
             _logger.LogInformation("Receiving Telegram updates via webhook {WebhookUrl}", webhookUrl);
             return;
         }
