@@ -46,6 +46,11 @@ public static class AgyErrorNotice
     }
 
     /// <summary>
+    /// True for a message that is exactly one notice.
+    /// </summary>
+    public static bool IsNotice(string message) => ParseNotice(message) is not null;
+
+    /// <summary>
     /// Returns the text of a message that is exactly one notice, or null for any other message.
     /// </summary>
     private static string? ParseNotice(string message)

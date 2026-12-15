@@ -1,0 +1,25 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+    "sessionId": "11111111-2222-3333-4444-555555555555",
+    "update": {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "call_15208067090847613664",
+      "name": "invoke_subagent",
+      "args": {
+        "Prompt": "Generate a detailed, high-quality illustration of a cute ginger cat wearing a realistic white astronaut spacesuit with a clear glass helmet, floating in space with stars and a distant planet in the background. Save the image and return the saved file path.",
+        "Role": "Image Generator",
+        "TypeName": "image-generator"
+      },
+      "status": "in_progress",
+      "kind": "other",
+      "title": "Run invoke_subagent",
+      "rawInput": {
+        "Prompt": "Generate a detailed, high-quality illustration of a cute ginger cat wearing a realistic white astronaut spacesuit with a clear glass helmet, floating in space with stars and a distant planet in the background. Save the image and return the saved file path.",
+        "Role": "Image Generator",
+        "TypeName": "image-generator"
+      }
+    }
+  }
+}

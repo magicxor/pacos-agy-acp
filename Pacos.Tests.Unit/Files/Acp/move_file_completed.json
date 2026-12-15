@@ -1,0 +1,43 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+    "sessionId": "11111111-2222-3333-4444-555555555555",
+    "update": {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call_2784605297035697580",
+      "name": "call_mcp_tool",
+      "args": {
+        "Arguments": {
+          "fileName": "cat.png",
+          "sourceDirectory": "/home/agent/brain",
+          "targetDirectory": "/tmp/pacos-agy/123/output"
+        },
+        "ServerName": "filemcp",
+        "ToolName": "move_file"
+      },
+      "status": "completed",
+      "kind": "execute",
+      "title": "MCP Tool move_file",
+      "rawInput": {
+        "Arguments": {
+          "fileName": "cat.png",
+          "sourceDirectory": "/home/agent/brain",
+          "targetDirectory": "/tmp/pacos-agy/123/output"
+        },
+        "ServerName": "filemcp",
+        "ToolName": "move_file"
+      },
+      "rawOutput": "Moved 'cat.png' to '/tmp/pacos-agy/123/output/cat.png'.",
+      "content": [
+        {
+          "type": "content",
+          "content": {
+            "type": "text",
+            "text": "Moved 'cat.png' to '/tmp/pacos-agy/123/output/cat.png'."
+          }
+        }
+      ]
+    }
+  }
+}

@@ -91,7 +91,7 @@ internal sealed class AgyMcpConfigTests
                 Is.EqualTo(ExpectedFileMcpArgs));
 
             // The sources are pinned to the (regex-escaped) brain staging dir and the per-turn
-            // temp dir, and the target to the per-turn output dir under the workspace root; the
+            // temp dir, and the target to the chat's output dir under the workspace root; the
             // baked appsettings.json empties the arrays so these overrides fully define each side.
             Assert.That(
                 filemcp["env"]?["FileMove__AllowedSourcePatterns__0"]?.GetValue<string>(),
@@ -101,7 +101,7 @@ internal sealed class AgyMcpConfigTests
                 Is.EqualTo($"^{WorkspaceRoot}/[^/]+/\\.turns/[^/]+/temp(/.*)?$"));
             Assert.That(
                 filemcp["env"]?["FileMove__AllowedTargetPatterns__0"]?.GetValue<string>(),
-                Is.EqualTo($"^{WorkspaceRoot}/[^/]+/\\.turns/[^/]+/output(/.*)?$"));
+                Is.EqualTo($"^{WorkspaceRoot}/[^/]+/output(/.*)?$"));
             Assert.That(
                 filemcp["env"]?.AsObject().ContainsKey("FileMove__AllowedSourcePatterns__2"),
                 Is.False);
@@ -142,11 +142,12 @@ internal sealed class AgyMcpConfigTests
                 crawl4ai["env"]?["Crawl4Ai__ApiToken"]?.GetValue<string>(),
                 Is.EqualTo(ApiToken));
 
-            // Writes are constrained to the per-turn output dir; the baked appsettings.json empties
-            // the array so a single index-0 override fully defines the allow-list (no index 1).
+            // Writes are constrained to the chat's output dir and the per-turn temp dir; the baked
+            // appsettings.json empties the array so a single index-0 override fully defines the
+            // allow-list (no index 1).
             Assert.That(
                 crawl4ai["env"]?["Crawl4Ai__AllowedOutputPatterns__0"]?.GetValue<string>(),
-                Is.EqualTo($"^{WorkspaceRoot}/[^/]+/\\.turns/[^/]+/(output|temp)(/.*)?$"));
+                Is.EqualTo($"^{WorkspaceRoot}/[^/]+/(output|\\.turns/[^/]+/temp)(/.*)?$"));
             Assert.That(
                 crawl4ai["env"]?.AsObject().ContainsKey("Crawl4Ai__AllowedOutputPatterns__1"),
                 Is.False);
@@ -188,11 +189,12 @@ internal sealed class AgyMcpConfigTests
                 quickchart["env"]?.AsObject().ContainsKey("QuickChart__ApiKey"),
                 Is.False);
 
-            // Writes are constrained to the per-turn output/temp dirs; the baked appsettings.json
-            // empties the array so a single index-0 override fully defines the allow-list (no index 1).
+            // Writes are constrained to the chat's output dir and the per-turn temp dir; the baked
+            // appsettings.json empties the array so a single index-0 override fully defines the
+            // allow-list (no index 1).
             Assert.That(
                 quickchart["env"]?["QuickChart__AllowedOutputPatterns__0"]?.GetValue<string>(),
-                Is.EqualTo($"^{WorkspaceRoot}/[^/]+/\\.turns/[^/]+/(output|temp)(/.*)?$"));
+                Is.EqualTo($"^{WorkspaceRoot}/[^/]+/(output|\\.turns/[^/]+/temp)(/.*)?$"));
             Assert.That(
                 quickchart["env"]?.AsObject().ContainsKey("QuickChart__AllowedOutputPatterns__1"),
                 Is.False);
@@ -218,7 +220,7 @@ internal sealed class AgyMcpConfigTests
         {
             Assert.That(
                 GetServer(json, "filemcp")["env"]?["FileMove__AllowedTargetPatterns__0"]?.GetValue<string>(),
-                Is.EqualTo(@"^/srv/p\.g\+1/[^/]+/\.turns/[^/]+/output(/.*)?$"));
+                Is.EqualTo(@"^/srv/p\.g\+1/[^/]+/output(/.*)?$"));
             Assert.That(
                 GetServer(json, "filemcp")["env"]?["FileMove__AllowedSourcePatterns__1"]?.GetValue<string>(),
                 Is.EqualTo(@"^/srv/p\.g\+1/[^/]+/\.turns/[^/]+/temp(/.*)?$"));
@@ -244,8 +246,60 @@ internal sealed class AgyMcpConfigTests
             Assert.That(root, Is.EqualTo("/data/work"));
             Assert.That(
                 GetServer(json, "filemcp")["env"]?["FileMove__AllowedTargetPatterns__0"]?.GetValue<string>(),
-                Is.EqualTo(@"^/data/work/[^/]+/\.turns/[^/]+/output(/.*)?$"));
+                Is.EqualTo(@"^/data/work/[^/]+/output(/.*)?$"));
         }
+    }
+
+    /// <summary>
+    /// The directories of a turn are spelled out twice: where <see cref="TempWorkspace"/>
+    /// creates them, and in the patterns the file servers check a path against. Should the two
+    /// part, every file the agent delivers is refused. The output directory of the layout
+    /// before - one per turn - must be refused: a file moved there is never collected.
+    /// </summary>
+    [Test]
+    public void BuildConfigJson_AllowsTheDirectoriesATurnHandsTheAgent_AndNoOutputDirectoryOfATurnsOwn()
+    {
+        const string chatId = "-100123";
+        var testRoot = Path.Combine(Path.GetTempPath(), "pacos-tests", Guid.NewGuid().ToString("N"));
+        var chatWorkingDir = Path.Combine(testRoot, chatId);
+        var json = AgyMcpConfigHostedService.BuildConfigJson(CreateOptions().McpServers, WorkspaceRoot, BrainDir, ApiToken);
+        var moveTarget = PatternOf(json, "filemcp", "FileMove__AllowedTargetPatterns__0");
+        var moveSource = PatternOf(json, "filemcp", "FileMove__AllowedSourcePatterns__1");
+        var chartOutput = PatternOf(json, "quickchart", "QuickChart__AllowedOutputPatterns__0");
+        var crawlOutput = PatternOf(json, "crawl4ai", "Crawl4Ai__AllowedOutputPatterns__0");
+
+        try
+        {
+            using var workspace = TempWorkspace.Create(chatWorkingDir);
+            var outputDirectory = UnderTheWorkspaceRoot(workspace.OutputDirectory);
+            var tempDirectory = UnderTheWorkspaceRoot(workspace.TempDirectory);
+            var outputDirectoryOfATurn = $"{WorkspaceRoot}/{chatId}/.turns/abc/output";
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(outputDirectory, Is.EqualTo($"{WorkspaceRoot}/{chatId}/output"));
+                Assert.That(outputDirectory, Does.Match(moveTarget).And.Match(chartOutput).And.Match(crawlOutput));
+                Assert.That(tempDirectory, Does.Match(moveSource).And.Match(chartOutput).And.Match(crawlOutput));
+                Assert.That(tempDirectory, Does.Not.Match(moveTarget));
+                Assert.That(outputDirectory, Does.Not.Match(moveSource));
+                Assert.That(outputDirectoryOfATurn, Does.Not.Match(moveTarget).And.Not.Match(chartOutput).And.Not.Match(crawlOutput));
+            }
+        }
+        finally
+        {
+            Directory.Delete(testRoot, recursive: true);
+        }
+
+        string UnderTheWorkspaceRoot(string directory)
+        {
+            return $"{WorkspaceRoot}/{chatId}/{Path.GetRelativePath(chatWorkingDir, directory).Replace('\\', '/')}";
+        }
+    }
+
+    private static string PatternOf(string json, string server, string variable)
+    {
+        return GetServer(json, server)["env"]?[variable]?.GetValue<string>()
+               ?? throw new InvalidOperationException($"'{variable}' of server '{server}' is missing");
     }
 
     [Test]

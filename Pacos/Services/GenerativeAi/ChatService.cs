@@ -50,6 +50,13 @@ public sealed class ChatService : IAsyncDisposable
             var workingDir = EnsureChatWorkspace(chatId, isGroupChat);
 
             using var workspace = TempWorkspace.Create(workingDir);
+            if (workspace.StaleOutputFiles.Count > 0)
+            {
+                _logger.LogWarning(
+                    "Could not remove {Count} file(s) an earlier turn left in {Path}; they will not be delivered",
+                    workspace.StaleOutputFiles.Count,
+                    workspace.OutputDirectory);
+            }
 
             var inputFiles = new List<(string Path, ChatInputOrigin Origin)>();
             if (attachments is not null)
@@ -66,6 +73,7 @@ public sealed class ChatService : IAsyncDisposable
             }
 
             var prompt = BuildPrompt(messageText, inputFiles, workspace.OutputDirectory, workspace.TempDirectory);
+            _logger.LogInformation("Prompting the agent for chat {ChatId} with: {Prompt}", chatId, prompt);
 
             var result = await _sessionPool.PromptAsync(chatId, prompt, workspace.HasOutputFiles, CancellationToken.None);
 
