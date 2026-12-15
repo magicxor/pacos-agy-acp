@@ -121,3 +121,6 @@ Follow these strict guidelines:
 
 15. **Test Execution (If Applicable):**
     * If the task involved writing or modifying tests, **ALWAYS execute `dotnet test <arguments>`** after a successful `dotnet build` to ensure all tests pass.
+
+16. **Line Endings:**
+    * Do not worry about CRLF vs. LF. `.gitattributes` (`* text=auto eol=lf`) makes Git normalize every text file to LF on commit, so a tool that rewrites a file with CRLF does no harm, and Git's "CRLF will be replaced by LF" warning needs no action. Do not convert line endings by hand, and do not report them as a problem.
