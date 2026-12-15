@@ -147,6 +147,35 @@ internal sealed class AcpConnectionTests
         });
     }
 
+    /// <summary>
+    /// A turn the way agy 1.5.30 runs it when the agent has a subagent draw an image, as it
+    /// came to a chat: what the agent says while it waits is a message like the reply, and
+    /// ended up in front of it.
+    /// </summary>
+    [Test]
+    public async Task PromptAsync_LeavesOutWhatTheAgentSaidWhileWaitingForASubagent()
+    {
+        var subagentLaunch = AcpWire.ReadCapture("subagent_tool_call.json");
+        await using var transport = new ScriptedAcpTransport(request => AcpWire.MethodOf(request) == Prompt
+            ?
+            [
+                subagentLaunch,
+                AcpWire.ToolCallUpdate("completed"),
+                AcpWire.MessageChunk("I've launched the `image-generator` subagent. ", "step-3"),
+                AcpWire.MessageChunk("Waiting for its result.", "step-3"),
+                AcpWire.ToolCall("MCP Tool move_file"),
+                AcpWire.MessageChunk("\n\nТеперь всё ", "step-6"),
+                AcpWire.MessageChunk("по канону.", "step-6"),
+                AcpWire.Result(request, EndTurn),
+            ]
+            : []);
+        await using var connection = Connect(transport);
+
+        var result = await connection.PromptAsync(AcpWire.SessionId, "нарисуй", Timeouts, CancellationToken.None);
+
+        Assert.That(result.Text, Is.EqualTo("\n\nТеперь всё по канону."));
+    }
+
     [Test]
     public async Task PromptAsync_DropsTextReceivedBetweenTurns()
     {

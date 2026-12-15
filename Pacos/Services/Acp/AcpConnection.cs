@@ -174,8 +174,8 @@ public sealed class AcpConnection : IAsyncDisposable
                 result = await CancelTurnAsync(sessionId, completion.Task, timeouts.CancelGrace, cancellationToken);
             }
 
-            var (messages, endedOnRefusal) = CaptureTurn(turn);
-            return BuildPromptResult(result, cancelled, messages, endedOnRefusal);
+            var (messages, endedOnRefusal, ranSubagent) = CaptureTurn(turn);
+            return BuildPromptResult(result, cancelled, messages, endedOnRefusal, ranSubagent);
         }
         finally
         {
@@ -239,7 +239,12 @@ public sealed class AcpConnection : IAsyncDisposable
         }
     }
 
-    private AcpPromptResult BuildPromptResult(JsonElement result, bool cancelled, IReadOnlyList<string> messages, bool endedOnRefusal)
+    private AcpPromptResult BuildPromptResult(
+        JsonElement result,
+        bool cancelled,
+        IReadOnlyList<string> messages,
+        bool endedOnRefusal,
+        bool ranSubagent)
     {
         var stopReason = result.GetStringOrNull("stopReason");
         var endedNormally = stopReason == EndTurnStopReason;
@@ -257,14 +262,39 @@ public sealed class AcpConnection : IAsyncDisposable
             _logger.LogWarning("agy ended the turn with stop reason '{StopReason}'", stopReason ?? "(none)");
         }
 
-        return new AcpPromptResult(string.Concat(messages), timedOut, EndedOnRefusal: endedNormally && endedOnRefusal);
+        return new AcpPromptResult(ComposeReply(messages, ranSubagent), timedOut, EndedOnRefusal: endedNormally && endedOnRefusal);
     }
 
-    private (IReadOnlyList<string> Messages, bool EndedOnRefusal) CaptureTurn(TurnBuffer turn)
+    /// <summary>
+    /// The text of the reply: every message of the turn, less what the agent said while
+    /// waiting for a subagent (see <see cref="AgySubagentTurn"/>).
+    /// </summary>
+    private string ComposeReply(IReadOnlyList<string> messages, bool ranSubagent)
+    {
+        if (!ranSubagent)
+        {
+            return string.Concat(messages);
+        }
+
+        var reply = AgySubagentTurn.ReplyOf(messages);
+        var leftOut = messages.Count - reply.Count;
+
+        if (leftOut > 0 && _logger.IsEnabled(LogLevel.Information))
+        {
+            _logger.LogInformation(
+                "Left {Count} message(s) the agent wrote while waiting for a subagent out of the reply: {Text}",
+                leftOut,
+                string.Concat(messages.Take(leftOut)));
+        }
+
+        return string.Concat(reply);
+    }
+
+    private (IReadOnlyList<string> Messages, bool EndedOnRefusal, bool RanSubagent) CaptureTurn(TurnBuffer turn)
     {
         lock (_turnGate)
         {
-            return (turn.ToMessages(), turn.EndedOnRefusal);
+            return (turn.ToMessages(), turn.EndedOnRefusal, turn.RanSubagent);
         }
     }
 
@@ -455,7 +485,7 @@ public sealed class AcpConnection : IAsyncDisposable
                 NoteAgentActivity();
                 break;
             case "tool_call":
-                NoteAgentActivity();
+                NoteToolCall(update);
                 _logger.LogDebug("agy tool call: {Title}", update.GetStringOrNull("title") ?? "(untitled)");
                 break;
             case "tool_call_update" when update.GetStringOrNull("status") == FailedToolCallStatus:
@@ -491,6 +521,16 @@ public sealed class AcpConnection : IAsyncDisposable
         lock (_turnGate)
         {
             _turn?.NoteAgentActivity();
+        }
+    }
+
+    private void NoteToolCall(JsonElement toolCall)
+    {
+        var launchesSubagent = AgySubagentTurn.IsLaunch(toolCall);
+
+        lock (_turnGate)
+        {
+            _turn?.NoteToolCall(launchesSubagent);
         }
     }
 
@@ -539,9 +579,21 @@ public sealed class AcpConnection : IAsyncDisposable
         /// </summary>
         public bool EndedOnRefusal { get; private set; }
 
+        /// <summary>
+        /// True once the agent has launched a subagent in the turn: what it said before its
+        /// last message is then no part of the reply (see <see cref="AgySubagentTurn"/>).
+        /// </summary>
+        public bool RanSubagent { get; private set; }
+
         public void NoteRefusal() => EndedOnRefusal = true;
 
         public void NoteAgentActivity() => EndedOnRefusal = false;
+
+        public void NoteToolCall(bool launchesSubagent)
+        {
+            EndedOnRefusal = false;
+            RanSubagent |= launchesSubagent;
+        }
 
         public void Append(string? messageId, string text)
         {
