@@ -488,9 +488,31 @@ public sealed class AcpConnection : IAsyncDisposable
                 NoteToolCall(update);
                 _logger.LogDebug("agy tool call: {Title}", update.GetStringOrNull("title") ?? "(untitled)");
                 break;
-            case "tool_call_update" when update.GetStringOrNull("status") == FailedToolCallStatus:
-                _logger.LogInformation("agy tool call failed: {Title}", update.GetStringOrNull("title") ?? "(untitled)");
+            case "tool_call_update":
+                LogToolCallOutcome(update);
                 break;
+        }
+    }
+
+    /// <summary>
+    /// Logs how a tool call ended, where that is worth a line: any call that failed, and
+    /// every file move - with what it was asked to move where, and the answer it got
+    /// (see <see cref="AgyFileMove"/>).
+    /// </summary>
+    private void LogToolCallOutcome(JsonElement update)
+    {
+        if (update.GetStringOrNull("status") == FailedToolCallStatus)
+        {
+            _logger.LogInformation("agy tool call failed: {Title}", update.GetStringOrNull("title") ?? "(untitled)");
+        }
+
+        if (AgyFileMove.FromToolCallUpdate(update) is { } move)
+        {
+            _logger.LogInformation(
+                "agy move_file {Outcome}: {Arguments} -> {Answer}",
+                move.Succeeded ? "succeeded" : "failed",
+                move.Arguments,
+                move.Answer);
         }
     }
 

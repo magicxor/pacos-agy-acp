@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Pacos.Services.Acp;
@@ -15,6 +16,13 @@ internal sealed class AcpConnectionTests
 
     private static readonly AgyTurnTimeouts Timeouts = AgyTurnTimeouts.FromBudget(300);
     private static readonly string[] InitializeOnly = ["initialize"];
+
+    private static readonly string[] LogOfTheCapturedFileMoves =
+    [
+        """agy move_file succeeded: {"fileName":"cat.png","sourceDirectory":"/home/agent/brain","targetDirectory":"/tmp/pacos-agy/123/output"} -> Moved 'cat.png' to '/tmp/pacos-agy/123/output/cat.png'.""",
+        "agy tool call failed: MCP Tool move_file",
+        """agy move_file failed: {"fileName":"missing.png","sourceDirectory":"/home/agent/brain","targetDirectory":"/tmp/pacos-agy/123/output"} -> An error occurred invoking 'move_file': Source file '/home/agent/brain/missing.png' does not exist.""",
+    ];
 
     [Test]
     public async Task InitializeAsync_AdvertisesNoClientCapabilities()
@@ -174,6 +182,26 @@ internal sealed class AcpConnectionTests
         var result = await connection.PromptAsync(AcpWire.SessionId, "нарисуй", Timeouts, CancellationToken.None);
 
         Assert.That(result.Text, Is.EqualTo("\n\nТеперь всё по канону."));
+    }
+
+    /// <summary>
+    /// The two ways a file move ends, as captured from agy 1.5.30. The log has to say what was
+    /// moved where either way: a move into the wrong directory succeeds like any other.
+    /// </summary>
+    [Test]
+    public async Task PromptAsync_LogsWhatEveryFileMoveWasAskedAndAnswered()
+    {
+        var moved = AcpWire.ReadCapture("move_file_completed.json");
+        var refused = AcpWire.ReadCapture("move_file_failed.json");
+        await using var transport = new ScriptedAcpTransport(request => AcpWire.MethodOf(request) == Prompt
+            ? [moved, refused, AcpWire.MessageChunk("ok"), AcpWire.Result(request, EndTurn)]
+            : []);
+        var logger = new RecordingLogger();
+        await using var connection = Connect(transport, logger: logger);
+
+        await connection.PromptAsync(AcpWire.SessionId, "hi", Timeouts, CancellationToken.None);
+
+        Assert.That(logger.MessagesAt(LogLevel.Information), Is.EqualTo(LogOfTheCapturedFileMoves));
     }
 
     [Test]
@@ -583,9 +611,9 @@ internal sealed class AcpConnectionTests
         });
     }
 
-    private static AcpConnection Connect(ScriptedAcpTransport transport, TimeProvider? timeProvider = null)
+    private static AcpConnection Connect(ScriptedAcpTransport transport, TimeProvider? timeProvider = null, ILogger? logger = null)
     {
-        var connection = new AcpConnection(NullLogger.Instance, transport, timeProvider ?? new FakeTimeProvider());
+        var connection = new AcpConnection(logger ?? NullLogger.Instance, transport, timeProvider ?? new FakeTimeProvider());
         connection.Start();
         return connection;
     }
