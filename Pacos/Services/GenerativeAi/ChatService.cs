@@ -73,6 +73,7 @@ public sealed class ChatService : IAsyncDisposable
             }
 
             var prompt = BuildPrompt(messageText, inputFiles, workspace.OutputDirectory, workspace.TempDirectory);
+            _logger.LogInformation("Prompting the agent for chat {ChatId} with: {Prompt}", chatId, prompt);
 
             var result = await _sessionPool.PromptAsync(chatId, prompt, workspace.HasOutputFiles, CancellationToken.None);
 
