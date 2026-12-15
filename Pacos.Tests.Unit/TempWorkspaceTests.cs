@@ -187,7 +187,9 @@ internal sealed class TempWorkspaceTests
         finally
         {
             openHandle?.Dispose();
-            if (!OperatingSystem.IsWindows())
+
+            // An account that removed the directory all the same has left nothing to restore.
+            if (!OperatingSystem.IsWindows() && Directory.Exists(pinnedDirectory))
             {
                 File.SetUnixFileMode(pinnedDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             }
