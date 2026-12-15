@@ -50,6 +50,13 @@ public sealed class ChatService : IAsyncDisposable
             var workingDir = EnsureChatWorkspace(chatId, isGroupChat);
 
             using var workspace = TempWorkspace.Create(workingDir);
+            if (workspace.StaleOutputFiles.Count > 0)
+            {
+                _logger.LogWarning(
+                    "Could not remove {Count} file(s) an earlier turn left in {Path}; they will not be delivered",
+                    workspace.StaleOutputFiles.Count,
+                    workspace.OutputDirectory);
+            }
 
             var inputFiles = new List<(string Path, ChatInputOrigin Origin)>();
             if (attachments is not null)
