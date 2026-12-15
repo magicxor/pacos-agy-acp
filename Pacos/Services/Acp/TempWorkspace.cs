@@ -22,6 +22,16 @@ public sealed class TempWorkspace : IDisposable
     private const string TurnsFolderName = ".turns";
     private const string OutputFolderName = "output";
 
+    // Every file under the output directory, hidden ones included. A directory that cannot
+    // be read is passed over: an exception here would fail every turn of the chat for as
+    // long as the directory stays, and its files could not be delivered anyway.
+    private static readonly EnumerationOptions OutputFileSearch = new()
+    {
+        RecurseSubdirectories = true,
+        IgnoreInaccessible = true,
+        AttributesToSkip = FileAttributes.None,
+    };
+
     private readonly HashSet<string> _staleOutputFiles;
 
     private TempWorkspace(
@@ -75,7 +85,7 @@ public sealed class TempWorkspace : IDisposable
 
         EmptyQuietly(outputDirectory);
         var staleOutputFiles = Directory
-            .EnumerateFiles(outputDirectory, "*", SearchOption.AllDirectories)
+            .EnumerateFiles(outputDirectory, "*", OutputFileSearch)
             .ToHashSet(StringComparer.Ordinal);
 
         return new TempWorkspace(turnDirectory, inputDirectory, outputDirectory, tempDirectory, staleOutputFiles);
@@ -115,7 +125,7 @@ public sealed class TempWorkspace : IDisposable
     {
         return Directory.Exists(OutputDirectory)
             ? Directory
-                .EnumerateFiles(OutputDirectory, "*", SearchOption.AllDirectories)
+                .EnumerateFiles(OutputDirectory, "*", OutputFileSearch)
                 .Where(path => !_staleOutputFiles.Contains(path))
             : [];
     }

@@ -198,6 +198,52 @@ internal sealed class TempWorkspaceTests
         }
     }
 
+    /// <summary>
+    /// The output directory outlives the turn, and so does what cannot be removed from it. A
+    /// leftover directory that cannot even be read must not fail the turn - it would fail
+    /// every later turn of the chat as well.
+    /// </summary>
+    [Test]
+    public void Create_PassesOverALeftoverDirectoryThatCannotBeRead()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Ignore("Takes the permission to read a directory away with a Unix file mode.");
+            return;
+        }
+
+        var chatWorkingDir = Path.Combine(Path.GetTempPath(), "pacos-tests", Guid.NewGuid().ToString("N"));
+        var lockedDirectory = Directory.CreateDirectory(Path.Combine(chatWorkingDir, "output", "locked")).FullName;
+        File.WriteAllText(Path.Combine(lockedDirectory, "stale.txt"), "from an earlier turn");
+
+        try
+        {
+            File.SetUnixFileMode(lockedDirectory, UnixFileMode.None);
+
+            using var workspace = TempWorkspace.Create(chatWorkingDir);
+            Assume.That(Directory.Exists(lockedDirectory), Is.True, "the directory could be removed all the same");
+
+            File.WriteAllText(Path.Combine(workspace.OutputDirectory, "fresh.txt"), "from this turn");
+            var collectedNames = workspace.CollectOutputFiles().Select(file => file.FileName).ToList();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(workspace.StaleOutputFiles, Is.Empty);
+                Assert.That(collectedNames, Has.Count.EqualTo(1));
+                Assert.That(collectedNames, Has.Member("fresh.txt"));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(lockedDirectory))
+            {
+                File.SetUnixFileMode(lockedDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+
+            Directory.Delete(chatWorkingDir, recursive: true);
+        }
+    }
+
     [Test]
     public void TempDirectory_IsScratchThatIsNeverCollectedAndIsDeletedOnDispose()
     {
