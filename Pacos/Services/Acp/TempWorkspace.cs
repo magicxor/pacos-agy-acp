@@ -9,18 +9,19 @@ namespace Pacos.Services.Acp;
 /// the user; <see cref="TempDirectory"/> is agent scratch space (e.g. something it
 /// downloaded only to read) that is never collected or sent.
 /// <para>
-/// The input and temp directories are the turn's own and are deleted with it on disposal.
-/// The output directory is the chat's: the same path turn after turn, emptied before a turn
-/// and after it. The agent has to name it in every call that delivers a file, and its
-/// conversation is full of the paths of earlier turns; a file moved to the output directory
-/// of another turn was lost without a word, FileMcp creating the missing directory for it.
-/// A chat with one output directory has no other one to name.
+/// All three directories are the chat's: the same path turn after turn, emptied before a turn
+/// and after it. The agent names them in its tool calls, and its conversation is full of the
+/// paths of earlier turns; a path that changed from turn to turn was mistyped or taken from an
+/// earlier turn, and the file was lost or not found - FileMcp even created the missing
+/// directory for a move. A chat with one directory of each kind has no other one to name, and
+/// its paths carry no random part to copy wrong.
 /// </para>
 /// </summary>
 public sealed class TempWorkspace : IDisposable
 {
-    private const string TurnsFolderName = ".turns";
+    private const string InputFolderName = "input";
     private const string OutputFolderName = "output";
+    private const string TempFolderName = "temp";
 
     // Every file under the output directory, hidden ones included. A directory that cannot
     // be read is passed over: an exception here would fail every turn of the chat for as
@@ -35,20 +36,16 @@ public sealed class TempWorkspace : IDisposable
     private readonly HashSet<string> _staleOutputFiles;
 
     private TempWorkspace(
-        string turnDirectory,
         string inputDirectory,
         string outputDirectory,
         string tempDirectory,
         HashSet<string> staleOutputFiles)
     {
-        TurnDirectory = turnDirectory;
         InputDirectory = inputDirectory;
         OutputDirectory = outputDirectory;
         TempDirectory = tempDirectory;
         _staleOutputFiles = staleOutputFiles;
     }
-
-    public string TurnDirectory { get; }
 
     public string InputDirectory { get; }
 
@@ -57,7 +54,7 @@ public sealed class TempWorkspace : IDisposable
     /// <summary>
     /// Agent scratch space for files it needs during the turn but that must NOT be
     /// delivered to the user (e.g. a page it downloaded only to read). Never collected
-    /// by <see cref="CollectOutputFiles"/>; removed with the rest of the turn on disposal.
+    /// by <see cref="CollectOutputFiles"/>; emptied before a turn and after it.
     /// </summary>
     public string TempDirectory { get; }
 
@@ -69,26 +66,19 @@ public sealed class TempWorkspace : IDisposable
 
     /// <summary>
     /// Sets up the directories of a new turn. The turns of a chat must not overlap: they
-    /// share the output directory, which is emptied here.
+    /// share the directories, which are emptied here.
     /// </summary>
     public static TempWorkspace Create(string chatWorkingDir)
     {
-        var turnId = Guid.NewGuid().ToString("N");
-        var turnDirectory = Path.Combine(chatWorkingDir, TurnsFolderName, turnId);
-        var inputDirectory = Path.Combine(turnDirectory, "input");
-        var tempDirectory = Path.Combine(turnDirectory, "temp");
-        var outputDirectory = Path.Combine(chatWorkingDir, OutputFolderName);
+        var inputDirectory = PrepareEmptyDirectory(chatWorkingDir, InputFolderName);
+        var tempDirectory = PrepareEmptyDirectory(chatWorkingDir, TempFolderName);
+        var outputDirectory = PrepareEmptyDirectory(chatWorkingDir, OutputFolderName);
 
-        Directory.CreateDirectory(inputDirectory);
-        Directory.CreateDirectory(tempDirectory);
-        Directory.CreateDirectory(outputDirectory);
-
-        EmptyQuietly(outputDirectory);
         var staleOutputFiles = Directory
             .EnumerateFiles(outputDirectory, "*", OutputFileSearch)
             .ToHashSet(StringComparer.Ordinal);
 
-        return new TempWorkspace(turnDirectory, inputDirectory, outputDirectory, tempDirectory, staleOutputFiles);
+        return new TempWorkspace(inputDirectory, outputDirectory, tempDirectory, staleOutputFiles);
     }
 
     /// <summary>
@@ -148,8 +138,17 @@ public sealed class TempWorkspace : IDisposable
 
     public void Dispose()
     {
-        DeleteQuietly(TurnDirectory);
+        EmptyQuietly(InputDirectory);
+        EmptyQuietly(TempDirectory);
         EmptyQuietly(OutputDirectory);
+    }
+
+    private static string PrepareEmptyDirectory(string chatWorkingDir, string folderName)
+    {
+        var directory = Path.Combine(chatWorkingDir, folderName);
+        Directory.CreateDirectory(directory);
+        EmptyQuietly(directory);
+        return directory;
     }
 
     /// <summary>
@@ -166,7 +165,8 @@ public sealed class TempWorkspace : IDisposable
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            // Best-effort cleanup; what stays behind is left out of the next turn's output.
+            // Best-effort cleanup; what stays behind in the output directory is left out of the
+            // next turn's output, and leftover input or scratch files are harmless.
         }
     }
 
