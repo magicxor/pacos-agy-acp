@@ -138,7 +138,7 @@ public sealed class AcpSessionPool : IAsyncDisposable
     /// <summary>
     /// Returns the per-chat working directory (created lazily on first prompt).
     /// This is the directory agy treats as the workspace and where steering files
-    /// and per-turn temporary folders live.
+    /// and the input, temp and output folders live.
     /// </summary>
     public string GetWorkingDirectory(long chatId)
     {

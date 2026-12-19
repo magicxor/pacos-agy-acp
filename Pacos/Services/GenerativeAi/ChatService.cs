@@ -11,7 +11,7 @@ namespace Pacos.Services.GenerativeAi;
 /// Application-level facade over the agy session pool. It builds the textual
 /// prompt (persona lives in a per-chat steering file, tool instructions in per-chat
 /// agent skills — see <see cref="ChatWorkspaceProvisioner"/>), shuttles attached files
-/// through a per-turn scratch directory, and returns the agent's reply together
+/// through the chat's scratch directories, and returns the agent's reply together
 /// with any files it produced.
 /// </summary>
 public sealed class ChatService : IAsyncDisposable
@@ -151,7 +151,7 @@ public sealed class ChatService : IAsyncDisposable
         }
 
         // Detailed file-delivery rules live in the steering file (AGENTS.md); here
-        // we only point at this turn's output and temp directories.
+        // we only point at the output and temp directories.
         builder
             .Append("[SYSTEM: Выходная директория для файлов: ")
             .Append(outputDirectory)

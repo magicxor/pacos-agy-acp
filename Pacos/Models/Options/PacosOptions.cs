@@ -64,7 +64,7 @@ public sealed class PacosOptions
     /// Root directory under which per-chat working directories are created.
     /// Each chat gets its own subdirectory (named after the chat id) that becomes
     /// the agy working directory and holds its steering file (AGENTS.md), its agent
-    /// skills (.agents/skills), per-turn temporary input folders and its output folder. When
+    /// skills (.agents/skills) and its input, temp and output folders. When
     /// empty, a folder under the system temp directory is used.
     /// </summary>
     public string? WorkingDirectoryRoot { get; set; }
@@ -144,7 +144,7 @@ public sealed class PacosOptions
             {
                 ["FileMove__AllowedSourcePatterns__0"] = $"^{Const.BrainDirPlaceholder}(/.*)?$",
                 ["FileMove__AllowedSourcePatterns__1"] =
-                    $"^{Const.WorkspaceRootPatternPlaceholder}/[^/]+/\\.turns/[^/]+/temp(/.*)?$",
+                    $"^{Const.WorkspaceRootPatternPlaceholder}/[^/]+/temp(/.*)?$",
                 ["FileMove__AllowedTargetPatterns__0"] =
                     $"^{Const.WorkspaceRootPatternPlaceholder}/[^/]+/output(/.*)?$",
                 ["FileMove__MaxFileAgeSeconds"] = "600",
@@ -163,7 +163,7 @@ public sealed class PacosOptions
                 ["Crawl4Ai__ApiToken"] = Const.Crawl4AiApiTokenPlaceholder,
                 ["Crawl4Ai__TimeoutSeconds"] = "45",
                 ["Crawl4Ai__AllowedOutputPatterns__0"] =
-                    $"^{Const.WorkspaceRootPatternPlaceholder}/[^/]+/(output|\\.turns/[^/]+/temp)(/.*)?$",
+                    $"^{Const.WorkspaceRootPatternPlaceholder}/[^/]+/(output|temp)(/.*)?$",
             },
         },
         ["quickchart"] = new McpServer
@@ -174,7 +174,7 @@ public sealed class PacosOptions
             {
                 ["QuickChart__BaseUrl"] = "http://quickchart:3400",
                 ["QuickChart__AllowedOutputPatterns__0"] =
-                    $"^{Const.WorkspaceRootPatternPlaceholder}/[^/]+/(output|\\.turns/[^/]+/temp)(/.*)?$",
+                    $"^{Const.WorkspaceRootPatternPlaceholder}/[^/]+/(output|temp)(/.*)?$",
             },
         },
         // Writes no files, so it needs no path allow-list; its state is per chat and lives in

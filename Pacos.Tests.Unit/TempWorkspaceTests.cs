@@ -41,33 +41,38 @@ internal sealed class TempWorkspaceTests
     }
 
     /// <summary>
-    /// The agent names the output directory in every call that delivers a file. A path that
-    /// changed from turn to turn could be taken from an earlier turn of the conversation, and
-    /// the file would be lost there; one path per chat cannot be mixed up.
+    /// The agent names these directories in its tool calls. A path that changed from turn to
+    /// turn could be mistyped or taken from an earlier turn of the conversation, and the file
+    /// would be lost or not found; one path per chat cannot be mixed up.
     /// </summary>
     [Test]
-    public void OutputDirectory_IsTheSameForEveryTurnOfAChat()
+    public void Directories_AreTheSameForEveryTurnOfAChat()
     {
         var chatWorkingDir = Path.Combine(Path.GetTempPath(), "pacos-tests", Guid.NewGuid().ToString("N"));
 
         try
         {
-            string firstOutputDirectory;
-            string firstTurnDirectory;
+            string[] firstDirectories;
             using (var first = TempWorkspace.Create(chatWorkingDir))
             {
-                firstOutputDirectory = first.OutputDirectory;
-                firstTurnDirectory = first.TurnDirectory;
+                firstDirectories = [first.InputDirectory, first.TempDirectory, first.OutputDirectory];
             }
 
             using var second = TempWorkspace.Create(chatWorkingDir);
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(firstOutputDirectory, Is.EqualTo(Path.Combine(chatWorkingDir, "output")));
-                Assert.That(second.OutputDirectory, Is.EqualTo(firstOutputDirectory));
-                Assert.That(second.TurnDirectory, Is.Not.EqualTo(firstTurnDirectory));
-                Assert.That(second.OutputDirectory, Does.Not.StartWith(second.TurnDirectory));
+                Assert.That(
+                    firstDirectories,
+                    Is.EqualTo(new[]
+                    {
+                        Path.Combine(chatWorkingDir, "input"),
+                        Path.Combine(chatWorkingDir, "temp"),
+                        Path.Combine(chatWorkingDir, "output"),
+                    }));
+                Assert.That(
+                    new[] { second.InputDirectory, second.TempDirectory, second.OutputDirectory },
+                    Is.EqualTo(firstDirectories));
             }
         }
         finally
@@ -81,16 +86,19 @@ internal sealed class TempWorkspaceTests
 
     /// <summary>
     /// Something may still be writing when a turn ends - a download the turn was cancelled in
-    /// the middle of. What arrives after the turn must not go out with the next one.
+    /// the middle of. What arrives after the turn must not go out with the next one, nor be
+    /// taken by the next turn for a file of its own.
     /// </summary>
-    [Test]
-    public void Create_EmptiesTheOutputDirectoryOfWhatWasLeftThere()
+    [TestCase("input")]
+    [TestCase("temp")]
+    [TestCase("output")]
+    public void Create_EmptiesADirectoryOfWhatWasLeftThere(string folderName)
     {
         var chatWorkingDir = Path.Combine(Path.GetTempPath(), "pacos-tests", Guid.NewGuid().ToString("N"));
-        var outputDirectory = Path.Combine(chatWorkingDir, "output");
-        Directory.CreateDirectory(Path.Combine(outputDirectory, "nested"));
-        File.WriteAllText(Path.Combine(outputDirectory, "late.png"), "arrived after its turn");
-        File.WriteAllText(Path.Combine(outputDirectory, "nested", "late.txt"), "arrived after its turn");
+        var directory = Path.Combine(chatWorkingDir, folderName);
+        Directory.CreateDirectory(Path.Combine(directory, "nested"));
+        File.WriteAllText(Path.Combine(directory, "late.png"), "arrived after its turn");
+        File.WriteAllText(Path.Combine(directory, "nested", "late.txt"), "arrived after its turn");
 
         try
         {
@@ -98,7 +106,7 @@ internal sealed class TempWorkspaceTests
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(Directory.GetFileSystemEntries(workspace.OutputDirectory), Is.Empty);
+                Assert.That(Directory.GetFileSystemEntries(directory), Is.Empty);
                 Assert.That(workspace.HasOutputFiles(), Is.False);
                 Assert.That(workspace.CollectOutputFiles(), Is.Empty);
                 Assert.That(workspace.StaleOutputFiles, Is.Empty);
@@ -114,25 +122,31 @@ internal sealed class TempWorkspaceTests
     }
 
     [Test]
-    public void Dispose_EmptiesTheOutputDirectoryAndKeepsIt()
+    public void Dispose_EmptiesEveryDirectoryAndKeepsIt()
     {
         var chatWorkingDir = Path.Combine(Path.GetTempPath(), "pacos-tests", Guid.NewGuid().ToString("N"));
 
         try
         {
-            string outputDirectory;
+            string[] directories;
             using (var workspace = TempWorkspace.Create(chatWorkingDir))
             {
-                outputDirectory = workspace.OutputDirectory;
-                Directory.CreateDirectory(Path.Combine(outputDirectory, "nested"));
-                File.WriteAllText(Path.Combine(outputDirectory, "delivered.txt"), "deliver me");
-                File.WriteAllText(Path.Combine(outputDirectory, "nested", "delivered.txt"), "deliver me too");
+                directories = [workspace.InputDirectory, workspace.TempDirectory, workspace.OutputDirectory];
+                foreach (var directory in directories)
+                {
+                    Directory.CreateDirectory(Path.Combine(directory, "nested"));
+                    File.WriteAllText(Path.Combine(directory, "file.txt"), "from the turn");
+                    File.WriteAllText(Path.Combine(directory, "nested", "file.txt"), "from the turn");
+                }
             }
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(Directory.Exists(outputDirectory), Is.True);
-                Assert.That(Directory.GetFileSystemEntries(outputDirectory), Is.Empty);
+                foreach (var directory in directories)
+                {
+                    Assert.That(Directory.Exists(directory), Is.True, directory);
+                    Assert.That(Directory.GetFileSystemEntries(directory), Is.Empty, directory);
+                }
             }
         }
         finally
@@ -245,41 +259,25 @@ internal sealed class TempWorkspaceTests
     }
 
     [Test]
-    public void TempDirectory_IsScratchThatIsNeverCollectedAndIsDeletedOnDispose()
+    public void TempDirectory_IsScratchThatIsNeverCollected()
     {
         var chatWorkingDir = Path.Combine(Path.GetTempPath(), "pacos-tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(chatWorkingDir);
 
         try
         {
-            string turnDirectory;
-            IReadOnlyList<string> collectedNames;
+            using var workspace = TempWorkspace.Create(chatWorkingDir);
+            File.WriteAllText(Path.Combine(workspace.OutputDirectory, "delivered.txt"), "deliver me");
+            File.WriteAllText(Path.Combine(workspace.TempDirectory, "scratch.bin"), "do not deliver");
 
-            using (var workspace = TempWorkspace.Create(chatWorkingDir))
-            {
-                turnDirectory = workspace.TurnDirectory;
-
-                using (Assert.EnterMultipleScope())
-                {
-                    Assert.That(Directory.Exists(workspace.TempDirectory), Is.True);
-                    Assert.That(workspace.TempDirectory, Does.StartWith(workspace.TurnDirectory));
-                    Assert.That(workspace.TempDirectory, Is.Not.EqualTo(workspace.OutputDirectory));
-                }
-
-                File.WriteAllText(Path.Combine(workspace.OutputDirectory, "delivered.txt"), "deliver me");
-                File.WriteAllText(Path.Combine(workspace.TempDirectory, "scratch.bin"), "do not deliver");
-
-                collectedNames = workspace.CollectOutputFiles().Select(file => file.FileName).ToList();
-            }
+            var collectedNames = workspace.CollectOutputFiles().Select(file => file.FileName).ToList();
 
             using (Assert.EnterMultipleScope())
             {
-                // Only the output file is collected; the temp file is never sent to the user.
+                Assert.That(Directory.Exists(workspace.TempDirectory), Is.True);
+                Assert.That(workspace.TempDirectory, Is.Not.EqualTo(workspace.OutputDirectory));
                 Assert.That(collectedNames, Has.Count.EqualTo(1));
                 Assert.That(collectedNames, Has.Member("delivered.txt"));
-                Assert.That(collectedNames, Has.No.Member("scratch.bin"));
-                // The whole turn directory (temp included) is removed on disposal.
-                Assert.That(Directory.Exists(turnDirectory), Is.False);
             }
         }
         finally
