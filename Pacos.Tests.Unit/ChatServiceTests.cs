@@ -67,6 +67,18 @@ internal sealed class ChatServiceTests
     }
 
     [Test]
+    public void ToChatResponse_WhenContextPoisoned_ReportsTheReset()
+    {
+        var response = ChatService.ToChatResponse(new AcpPromptResult("⚠ blocked", TimedOut: false, ContextPoisoned: true), []);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.Text, Is.EqualTo("⚠ blocked"));
+            Assert.That(response.ContextReset, Is.True);
+        });
+    }
+
+    [Test]
     public void ToChatResponse_WhenEndedOnRefusalWithText_DeliversTheText()
     {
         var response = ChatService.ToChatResponse(new AcpPromptResult("Сейчас посмотрю.", TimedOut: false, EndedOnRefusal: true), []);

@@ -278,6 +278,57 @@ internal sealed class AcpSessionPoolSessionTests
         });
     }
 
+    /// <summary>
+    /// A blocked turn is not a failure to retry, on the fallback model or otherwise: it returns
+    /// the error at once, and the next prompt starts a conversation without what was blocked.
+    /// </summary>
+    [Test]
+    public async Task PromptAsync_ReturnsTheErrorAndDropsTheSession_WhenTheSafetyFiltersBlockTheTurn()
+    {
+        const string error = "⚠ agent executor error: A response attempt was blocked by content safety filters.\nOutput retries exhausted after 4 attempts";
+        var agy = new ScriptedAgy((process, request) => process == 0
+            ? Reply(request, $"\n{error}\n")
+            : Reply(request, "ok"));
+        await using var pool = CreatePool(agy, new FakeTimeProvider(), fallbackModel: FallbackModel);
+
+        var blocked = await pool.PromptAsync(ChatId, "нехорошее слово", NoOutput, CancellationToken.None);
+        var processesAfterTheBlock = agy.Processes.Count;
+        var next = await pool.PromptAsync(ChatId, "hi", NoOutput, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(blocked, Is.EqualTo(new AcpPromptResult(error, TimedOut: false, ContextPoisoned: true)));
+            Assert.That(processesAfterTheBlock, Is.EqualTo(1));
+            Assert.That(PromptsSentTo(agy.Processes[0]), Has.Length.EqualTo(1));
+            Assert.That(agy.Processes[0].IsAlive, Is.False);
+            Assert.That(next, Is.EqualTo(new AcpPromptResult("ok", TimedOut: false)));
+            Assert.That(ModelsSelectedBy(agy.Processes[1]), Is.EqualTo(new[] { ChatModel }));
+        });
+    }
+
+    /// <summary>
+    /// A block in the continuation of a refused turn poisons the session all the same, also
+    /// when the agent had already said something.
+    /// </summary>
+    [Test]
+    public async Task PromptAsync_DropsTheSession_WhenTheSafetyFiltersBlockTheContinuation()
+    {
+        const string error = "⚠ A response attempt was blocked by content safety filters.";
+        var permissionRequest = AcpWire.ReadCapture("permission_request.json");
+        var agy = new ScriptedAgy((_, request) => PromptTextOf(request) == Const.RefusedActionContinuationPrompt
+            ? Reply(request, $"\n{error}\n")
+            : [AcpWire.MessageChunk("Сейчас посмотрю."), permissionRequest, AcpWire.Result(request, EndTurn)]);
+        await using var pool = CreatePool(agy, new FakeTimeProvider());
+
+        var result = await pool.PromptAsync(ChatId, "hi", NoOutput, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.EqualTo(new AcpPromptResult($"Сейчас посмотрю.\n\n{error}", TimedOut: false, ContextPoisoned: true)));
+            Assert.That(agy.Processes[0].IsAlive, Is.False);
+        });
+    }
+
     [Test]
     public async Task PromptAsync_ThrowsTurnTimeout_AndDropsTheSession_WhenAgyDoesNotEndTheCancelledTurn()
     {
