@@ -117,7 +117,7 @@ public sealed class ChatService : IAsyncDisposable
             throw new AgyTurnRefusedException("the security policy refused what the agent tried to do, and it gave no reply");
         }
 
-        return new ChatResponseInfo(responseText, outputFiles, result.TimedOut);
+        return new ChatResponseInfo(responseText, outputFiles, result.TimedOut, ContextReset: result.ContextPoisoned);
     }
 
     public async Task ResetChatHistoryAsync(long chatId)

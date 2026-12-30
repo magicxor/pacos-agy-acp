@@ -175,7 +175,9 @@ public sealed class AcpSessionPool : IAsyncDisposable
             var session = await EnsureSessionAsync(chatId, modelOverride: null, cancellationToken);
             try
             {
-                return await RunPromptAsync(session, promptText, hasProducedOutput, cancellationToken);
+                var result = await RunPromptAsync(session, promptText, hasProducedOutput, cancellationToken);
+                await RemoveSessionIfPoisonedAsync(chatId, result);
+                return result;
             }
             catch (AcpException e) when (_fallbackModel is not null && session.ModelOverride is null && e.IsQuotaError)
             {
@@ -216,7 +218,9 @@ public sealed class AcpSessionPool : IAsyncDisposable
         var session = await EnsureSessionAsync(chatId, _fallbackModel, cancellationToken);
         try
         {
-            return await RunPromptAsync(session, promptText, hasProducedOutput, cancellationToken);
+            var result = await RunPromptAsync(session, promptText, hasProducedOutput, cancellationToken);
+            await RemoveSessionIfPoisonedAsync(chatId, result);
+            return result;
         }
         catch (Exception e) when (e is AcpException or AgyTurnTimeoutException)
         {
@@ -224,6 +228,22 @@ public sealed class AcpSessionPool : IAsyncDisposable
             await RemoveSessionAsync(chatId);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Does what the reset command would once the safety filters have blocked a turn: every
+    /// later prompt of the session would be blocked over the same conversation. Must be called
+    /// while holding the chat's gate.
+    /// </summary>
+    private async Task RemoveSessionIfPoisonedAsync(long chatId, AcpPromptResult result)
+    {
+        if (!result.ContextPoisoned)
+        {
+            return;
+        }
+
+        _logger.LogWarning("Content safety filters blocked a turn of chat {ChatId}; resetting its session: {Text}", chatId, result.Text);
+        await RemoveSessionAsync(chatId);
     }
 
     /// <summary>

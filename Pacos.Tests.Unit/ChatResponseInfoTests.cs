@@ -46,6 +46,15 @@ internal sealed class ChatResponseInfoTests
         });
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ToReplyText_WhenContextReset_AppendsOnlyTheResetNotice(bool timedOut)
+    {
+        var response = new ChatResponseInfo("⚠ blocked", [], timedOut, ContextReset: true);
+
+        Assert.That(response.ToReplyText(1000), Is.EqualTo($"⚠ blocked\n\n{Const.ContextResetNotice}"));
+    }
+
     [Test]
     public void ToReplyText_WhenLimitIsShorterThanTheNotice_CutsTheNotice()
     {
