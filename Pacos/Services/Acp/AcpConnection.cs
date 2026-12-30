@@ -252,6 +252,12 @@ public sealed class AcpConnection : IAsyncDisposable
         // A turn that finished just as the deadline passed is complete, not cut short.
         var timedOut = cancelled && !endedNormally;
 
+        // Not a failed turn: a failure is retried, and this one would only be blocked again.
+        if (AgySafetyBlock.IsReportedIn(messages))
+        {
+            return new AcpPromptResult(string.Concat(messages).Trim(), timedOut, ContextPoisoned: true);
+        }
+
         if (!timedOut && AgyErrorNotice.TryExtract(messages) is { } error)
         {
             throw new AgyTurnFailedException($"agy turn failed: {error}");

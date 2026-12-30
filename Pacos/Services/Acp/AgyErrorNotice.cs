@@ -13,7 +13,7 @@ public static class AgyErrorNotice
     // A notice as agy writes it: a warning sign and one line of text, on a line of its own.
     // The line breaks around it are what tells it from a reply the model itself opened with
     // a warning sign, which must be delivered like any other.
-    private const string Prefix = "\n⚠ ";
+    internal const string Prefix = "\n⚠ ";
     private const char LineBreak = '\n';
 
     /// <summary>

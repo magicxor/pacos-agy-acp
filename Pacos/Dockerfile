@@ -33,6 +33,7 @@ RUN apt-get update \
 # - how a failed turn (quota, model unreachable) is reported. agy ends such a turn normally and
 #   sends the error as an agent message: a warning sign and one line of text, on a line of its
 #   own - see AgyErrorNotice, and its tests, which pin a captured sample;
+# - how a turn blocked by the content safety filters is worded - see AgySafetyBlock;
 # - how a subagent launch is reported: as a tool call named invoke_subagent, with what the
 #   agent says while it waits and its reply coming as messages of their own - see
 #   AgySubagentTurn, and its tests, which pin a captured sample.
