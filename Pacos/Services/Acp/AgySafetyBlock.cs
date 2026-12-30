@@ -11,7 +11,6 @@ namespace Pacos.Services.Acp;
 public static class AgySafetyBlock
 {
     private const string RetryTrailer = "Output retries exhausted";
-    private const string BlankLine = "\n\n";
     private const char LineBreak = '\n';
 
     // Independent fragments of one error: any of them is enough, so a reworded part of it
@@ -31,34 +30,17 @@ public static class AgySafetyBlock
 
     /// <summary>
     /// The markers alone would also match a reply that explains or quotes the error. What sets
-    /// agy's notice apart is the warning sign that opens its line, with nothing but the rest of
-    /// the notice after it.
+    /// agy's notice apart is the warning sign that opens its line, and that nothing follows the
+    /// line but the one about the retries.
     /// </summary>
     private static bool EndsWithBlockNotice(string message)
     {
-        var text = LineBreak + WithoutRetryTrailer(message);
-        var noticeStart = text.LastIndexOf(AgyErrorNotice.Prefix, StringComparison.Ordinal);
-        if (noticeStart < 0)
-        {
-            return false;
-        }
+        var lastLine = message
+            .Split(LineBreak, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .LastOrDefault(static line => !line.StartsWith(RetryTrailer, StringComparison.OrdinalIgnoreCase));
 
-        var notice = text[noticeStart..];
-
-        return !notice.Contains(BlankLine, StringComparison.Ordinal)
-            && Array.Exists(Markers, marker => notice.Contains(marker, StringComparison.OrdinalIgnoreCase));
-    }
-
-    /// <summary>
-    /// Leaves agy's line about its retries out of the check: a blank line in front of it does
-    /// not end the notice.
-    /// </summary>
-    private static string WithoutRetryTrailer(string message)
-    {
-        var lines = message
-            .Split(LineBreak)
-            .Where(static line => !line.StartsWith(RetryTrailer, StringComparison.OrdinalIgnoreCase));
-
-        return string.Join(LineBreak, lines).Trim();
+        return lastLine is not null
+            && lastLine.StartsWith(AgyErrorNotice.WarningSign, StringComparison.Ordinal)
+            && Array.Exists(Markers, marker => lastLine.Contains(marker, StringComparison.OrdinalIgnoreCase));
     }
 }

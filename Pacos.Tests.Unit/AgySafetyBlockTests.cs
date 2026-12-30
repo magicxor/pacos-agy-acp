@@ -41,6 +41,9 @@ internal sealed class AgySafetyBlockTests
     [TestCase("Запрос был blocked by content safety filters, переформулируй его.")]
     [TestCase($"Ты прислал ошибку `{Error}`: сработал фильтр Google.")]
     [TestCase($"```\n{Error}\n{RetryTrailer}\n```\n\nЭто значит, что сработал фильтр Google.")]
+    [TestCase($"{Error}\nЭто значит, что сработал фильтр Google.")]
+    [TestCase($"{Error}\n{RetryTrailer}\nЭто значит, что сработал фильтр Google.")]
+    [TestCase($"Вот что ответил Google:\n```\n{Error}\n{RetryTrailer}\n```")]
     [TestCase("")]
     public void IsReportedIn_ReturnsFalse_ForAnythingElse(string message)
     {
