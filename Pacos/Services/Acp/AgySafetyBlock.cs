@@ -13,6 +13,9 @@ public static class AgySafetyBlock
     private const string RetryTrailer = "Output retries exhausted";
     private const char LineBreak = '\n';
 
+    // The sign as agy is known to write it, and its emoji form: next to a marker, either will do.
+    private static readonly string[] WarningSigns = [AgyErrorNotice.WarningSign, "⚠\uFE0F "];
+
     // Independent fragments of one error: any of them is enough, so a reworded part of it
     // does not hide the block.
     private static readonly string[] Markers =
@@ -41,7 +44,7 @@ public static class AgySafetyBlock
                 && !line.StartsWith(RetryTrailer, StringComparison.OrdinalIgnoreCase));
 
         return lastLine is not null
-            && lastLine.StartsWith(AgyErrorNotice.WarningSign, StringComparison.Ordinal)
+            && Array.Exists(WarningSigns, sign => lastLine.StartsWith(sign, StringComparison.Ordinal))
             && Array.Exists(Markers, marker => lastLine.Contains(marker, StringComparison.OrdinalIgnoreCase));
     }
 }
