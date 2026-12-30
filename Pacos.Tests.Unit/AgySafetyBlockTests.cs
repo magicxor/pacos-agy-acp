@@ -44,6 +44,7 @@ internal sealed class AgySafetyBlockTests
     [TestCase($"{Error}\nЭто значит, что сработал фильтр Google.")]
     [TestCase($"{Error}\n{RetryTrailer}\nЭто значит, что сработал фильтр Google.")]
     [TestCase($"Вот что ответил Google:\n```\n{Error}\n{RetryTrailer}\n```")]
+    [TestCase($"Вот что ответил Google:\n\n    {Error}")]
     [TestCase("")]
     public void IsReportedIn_ReturnsFalse_ForAnythingElse(string message)
     {

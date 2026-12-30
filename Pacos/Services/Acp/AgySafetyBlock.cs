@@ -36,8 +36,9 @@ public static class AgySafetyBlock
     private static bool EndsWithBlockNotice(string message)
     {
         var lastLine = message
-            .Split(LineBreak, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .LastOrDefault(static line => !line.StartsWith(RetryTrailer, StringComparison.OrdinalIgnoreCase));
+            .Split(LineBreak)
+            .LastOrDefault(static line => !string.IsNullOrWhiteSpace(line)
+                && !line.StartsWith(RetryTrailer, StringComparison.OrdinalIgnoreCase));
 
         return lastLine is not null
             && lastLine.StartsWith(AgyErrorNotice.WarningSign, StringComparison.Ordinal)
