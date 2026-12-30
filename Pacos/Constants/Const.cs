@@ -93,6 +93,10 @@ public static class Const
     // and in unformatted captions.
     public const string TurnTimeoutNotice = "(Ответ неполный: не уложился в лимит времени и остановился на полпути. Можно попросить продолжить.)";
 
+    // Appended to the error of a turn the content safety filters blocked, after the chat's
+    // session has been reset. Plain text, for the same reason as TurnTimeoutNotice.
+    public const string ContextResetNotice = "(Отравленный контекст сброшен, предыдущий разговор забыт. Больше такое боту не пишите.)";
+
     // Sent in place of a user message when agy has ended a turn on a permission request the bot
     // refused (see AcpSessionPool): the agent learns what happened and gets to finish its reply.
     public const string RefusedActionContinuationPrompt = "[SYSTEM: Последнее действие отклонено политикой безопасности бота, ход был прерван. Не повторяй это действие и не пытайся его обойти. Заверши ответ на последнее сообщение пользователя с тем, что есть.]";

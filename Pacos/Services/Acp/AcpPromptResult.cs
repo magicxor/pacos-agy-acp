@@ -10,8 +10,12 @@ namespace Pacos.Services.Acp;
 /// agy takes the refusal for the user stopping the agent and ends the turn there and then, so
 /// the agent has said nothing since - neither what it was refused nor the rest of its reply.
 /// </para>
+/// <para>
+/// <see cref="ContextPoisoned"/> marks a turn the content safety filters blocked (see
+/// <see cref="AgySafetyBlock"/>): the session it ran in would not get another reply.
+/// </para>
 /// </summary>
-public sealed record AcpPromptResult(string Text, bool TimedOut, bool EndedOnRefusal = false)
+public sealed record AcpPromptResult(string Text, bool TimedOut, bool EndedOnRefusal = false, bool ContextPoisoned = false)
 {
     private const string PartSeparator = "\n\n";
 
